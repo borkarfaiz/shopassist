@@ -1,15 +1,15 @@
-"""Pick the agent from LLM_PROVIDER. To add a provider: write a BaseAgent subclass, add it here."""
+"""Pick the agent from LLM_PROVIDER.
+
+Plain if/else on purpose, so "Go to Definition" works. With 4-5 providers, switch to a registry dict.
+"""
 
 from shopassist.agents.anthropic_agent import AnthropicAgent
 from shopassist.agents.base import BaseAgent
 from shopassist.agents.gemini_agent import GeminiAgent
 from shopassist.config import get_settings
 
-AGENTS: dict[str, type[BaseAgent]] = {
-    "anthropic": AnthropicAgent,
-    "gemini": GeminiAgent,
-}
-
 
 def create_agent(customer_id: int) -> BaseAgent:
-    return AGENTS[get_settings().llm_provider](customer_id)
+    if get_settings().llm_provider == "anthropic":
+        return AnthropicAgent(customer_id)
+    return GeminiAgent(customer_id)
