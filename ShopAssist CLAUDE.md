@@ -1,0 +1,30 @@
+# ShopAssist
+
+Multi-agent e-commerce customer-support and shopping assistant. Portfolio project for AI/Agent Engineer roles.
+Built in stages: raw Anthropic SDK agent loop (day 1) → FastAPI + pgvector RAG (day 2) → LangGraph multi-agent (day 3) → human-in-the-loop refunds + evals (day 4) → deploy (day 5).
+
+## Commands (PowerShell, run from repo root)
+- Install deps: `uv sync`
+- Start Postgres: `docker compose up -d`
+- Migrate: `uv run alembic upgrade head`
+- New migration: `uv run alembic revision --autogenerate -m "<msg>"` (review the generated file before applying)
+- Seed demo data: `uv run python -m shopassist.seed`
+- Chat CLI: `uv run python -m shopassist.cli --customer 1`
+- Tests: `uv run pytest`
+- Lint/format: `uv run ruff check --fix . ; uv run ruff format .`
+
+## Layout
+- `src/shopassist/config.py` – settings from `.env` (pydantic-settings)
+- `src/shopassist/db.py`, `models.py` – SQLAlchemy 2.0 (sync, psycopg 3)
+- `src/shopassist/tools.py` – tool JSON schemas + implementations + `execute_tool` dispatcher
+- `src/shopassist/agent.py` – hand-written agent loop over the Messages API
+- `src/shopassist/cli.py` – interactive REPL
+- `alembic/` – migrations; `tests/` – pytest
+
+## Rules
+- **Security:** the customer identity (`customer_id`) comes from the session/auth context, NEVER from model-generated tool input. Tools must scope every query to that customer.
+- Tool results are JSON strings; failures return `is_error: true` with a message the model can act on. Never raise out of `execute_tool`.
+- Validate tool input with Pydantic before touching the DB.
+- Always append the full `response.content` (not just text) to message history.
+- Keep the agent loop bounded (`MAX_TURNS`).
+- Run `uv run ruff check .` and `uv run pytest` before committing.

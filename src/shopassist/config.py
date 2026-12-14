@@ -1,0 +1,32 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """App settings, read from environment variables or a local .env file."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql+psycopg://shopassist:shopassist@localhost:55432/shopassist"
+    sql_echo: bool = False  # print every SQL query to the console (handy while learning/debugging)
+
+    # Which LLM runs the agent. Switching provider only needs this line plus that provider's key.
+    llm_provider: Literal["gemini", "anthropic"] = "gemini"
+
+    # SecretStr keeps keys out of logs and error messages.
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.8-flash"
+    # How hard the model thinks before answering. Higher is slower. Unset = the model's default.
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] | None = None
+
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = "claude-opus-5-5"
+    anthropic_effort: str = "medium"  # low | medium | high | xhigh | max
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
