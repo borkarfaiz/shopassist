@@ -24,12 +24,12 @@ Set `LLM_PROVIDER` in `.env`:
 - `gemini` (default, free tier): needs `GEMINI_API_KEY`
 - `anthropic`: needs `ANTHROPIC_API_KEY`
 
-Both use the same tools. `agent.py` is the Claude loop and `gemini_agent.py` is the Gemini loop.
+The loop and tools are shared (`agents/base.py`). `AnthropicAgent` and `GeminiAgent` only translate to each API's format.
 
 ## How the agent loop works (day 1)
 
-1. Send the conversation plus the tool schemas to Claude.
-2. If `stop_reason == "tool_use"`, run each requested tool and send all `tool_result` blocks back in one user message.
-3. Repeat until `stop_reason == "end_turn"`, with a hard cap on iterations.
+1. Send the conversation plus the tool schemas to the model.
+2. If it asks for tools, run each one and send all the results back in one message.
+3. Repeat until it answers without asking for a tool, with a hard cap on iterations.
 
 Tools never trust the model about *who* the customer is. The `customer_id` comes from the session, so a prompt like "show me order 1050" can't read another customer's order.

@@ -1,12 +1,12 @@
-"""Test the Gemini loop with a fake client: no API key, no network."""
+"""Test GeminiAgent with a fake client: no API key, no network."""
 
 from types import SimpleNamespace as NS
 
 import pytest
-from google.genai import types
+from google.genai import errors, types
 
-from shopassist import gemini_agent as module
-from shopassist.gemini_agent import GeminiAgent
+from shopassist.agents import AgentError, base
+from shopassist.agents.gemini_agent import GeminiAgent
 
 
 def response(*parts):
@@ -40,7 +40,7 @@ def fake_tools(monkeypatch):
         calls.append((name, tool_input, customer_id))
         return '{"status": "shipped"}', False
 
-    monkeypatch.setattr(module, "execute_tool", fake_execute)
+    monkeypatch.setattr(base, "execute_tool", fake_execute)
     return calls
 
 
@@ -58,10 +58,10 @@ def test_tool_call_then_answer(fake_tools):
 
 
 def test_failed_request_is_removed_from_history(fake_tools):
-    client = FakeClient([response(call("c1", "get_order", {"order_id": 1})), RuntimeError("429")])
+    client = FakeClient([response(call("c1", "get_order", {"order_id": 1})), errors.APIError(429, {})])
     agent = GeminiAgent(customer_id=1, client=client)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AgentError, match="limit reached"):
         agent.chat("hi")
 
-    assert agent.contents == []
+    assert agent.history == []

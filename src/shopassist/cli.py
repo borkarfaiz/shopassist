@@ -6,15 +6,13 @@ Run: uv run python -m shopassist.cli --customer 1
 import argparse
 import json
 
-import anthropic
-from google.genai import errors as gemini_errors
 from rich.console import Console
 from rich.markdown import Markdown
 
+from shopassist.agents import AgentConfigError, AgentError, create_agent
 from shopassist.config import get_settings
 from shopassist.db import get_session
 from shopassist.models import Customer
-from shopassist.providers import create_agent
 
 console = Console()
 
@@ -36,7 +34,10 @@ def main() -> None:
     if customer is None:
         raise SystemExit(f"No customer with id {args.customer}. Did you run the seed script?")
 
-    agent = create_agent(customer.id)
+    try:
+        agent = create_agent(customer.id)
+    except AgentConfigError as e:
+        raise SystemExit(str(e)) from None
     provider = get_settings().llm_provider
     console.print(f"[bold]ShopAssist[/bold]: signed in as {customer.name} (using {provider}). Type 'exit' to quit.\n")
 
@@ -51,19 +52,10 @@ def main() -> None:
             continue
         try:
             result = agent.chat(user, on_event=show_event)
-        except anthropic.AuthenticationError:
-            raise SystemExit("Invalid or missing ANTHROPIC_API_KEY. Check your .env file.") from None
-        except anthropic.APIConnectionError:
-            console.print("[red]Network error talking to the API. Try again.[/red]")
-            continue
-        except anthropic.APIStatusError as e:
-            console.print(f"[red]API error {e.status_code}: {e.message}[/red]")
-            continue
-        except gemini_errors.APIError as e:
-            if e.code == 429:
-                console.print("[yellow]Gemini free-tier limit reached. Wait a minute and try again.[/yellow]")
-            else:
-                console.print(f"[red]Gemini error {e.code}: {e.message}[/red]")
+        except AgentConfigError as e:
+            raise SystemExit(str(e)) from None
+        except AgentError as e:
+            console.print(f"[yellow]{e}[/yellow]")
             continue
         except Exception as e:  # e.g. a network failure: keep the chat open
             console.print(f"[red]Request failed: {type(e).__name__}: {e}[/red]")

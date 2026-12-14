@@ -44,9 +44,7 @@ def test_unknown_tool():
 
 
 def test_search_products_filters_by_price_and_category():
-    data, err = run(
-        "search_products", {"query": "headphones", "category": "audio", "max_price": 150}
-    )
+    data, err = run("search_products", {"query": "headphones", "category": "audio", "max_price": 150})
     assert not err
     names = [p["name"] for p in data["results"]]
     assert "Pulse ANC Wireless Headphones" in names

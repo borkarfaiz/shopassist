@@ -198,9 +198,7 @@ def _make_order(
     prices: dict[int, Decimal],
 ) -> Order:
     created = NOW - timedelta(days=days_ago)
-    order = Order(
-        id=order_id, customer_id=customer_id, status=status, total=Decimal("0"), created_at=created
-    )
+    order = Order(id=order_id, customer_id=customer_id, status=status, total=Decimal("0"), created_at=created)
     total = Decimal("0")
     for pid in product_ids:
         qty = rng.choice([1, 1, 1, 2])
@@ -219,9 +217,7 @@ def _make_order(
 def seed() -> None:
     rng = random.Random(42)  # deterministic, so demos and tests are repeatable
     with get_session() as s:
-        s.execute(
-            text("TRUNCATE order_items, orders, products, customers RESTART IDENTITY CASCADE")
-        )
+        s.execute(text("TRUNCATE order_items, orders, products, customers RESTART IDENTITY CASCADE"))
 
         s.add_all(Customer(id=i, name=n, email=e) for i, n, e in CUSTOMERS)
         products = [

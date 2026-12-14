@@ -98,9 +98,7 @@ def search_products(args: SearchProductsInput, customer_id: int) -> dict:
     # Day 1: simple keyword match. Day 2 replaces this with pgvector semantic search.
     words = [w for w in args.query.lower().split() if len(w) > 2] or [args.query.lower()]
     stmt = select(Product)
-    stmt = stmt.where(
-        or_(*[Product.name.ilike(f"%{w}%") | Product.description.ilike(f"%{w}%") for w in words])
-    )
+    stmt = stmt.where(or_(*[Product.name.ilike(f"%{w}%") | Product.description.ilike(f"%{w}%") for w in words]))
     if args.category:
         stmt = stmt.where(Product.category == args.category)
     if args.max_price is not None:
@@ -153,10 +151,7 @@ def get_order(args: GetOrderInput, customer_id: int) -> dict:
 def list_my_orders(args: ListMyOrdersInput, customer_id: int) -> dict:
     with get_session() as s:
         orders = s.scalars(
-            select(Order)
-            .where(Order.customer_id == customer_id)
-            .order_by(Order.created_at.desc())
-            .limit(args.limit)
+            select(Order).where(Order.customer_id == customer_id).order_by(Order.created_at.desc()).limit(args.limit)
         ).all()
         return {
             "orders": [
@@ -191,9 +186,7 @@ def execute_tool(name: str, tool_input: dict, customer_id: int) -> tuple[str, bo
     try:
         args = input_model.model_validate(tool_input)
     except ValidationError as e:
-        return json.dumps(
-            {"error": "Invalid input", "details": e.errors(include_url=False)}, default=str
-        ), True
+        return json.dumps({"error": "Invalid input", "details": e.errors(include_url=False)}, default=str), True
     try:
         return json.dumps(fn(args, customer_id)), False
     except LookupError as e:
