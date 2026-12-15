@@ -10,6 +10,7 @@ from decimal import Decimal
 from sqlalchemy import text
 
 from shopassist.db import get_session
+from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer, Order, OrderItem, Product
 
 CUSTOMERS = [
@@ -269,4 +270,5 @@ def seed() -> None:
 
 
 if __name__ == "__main__":
+    setup_logging()
     seed()

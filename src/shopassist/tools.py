@@ -118,6 +118,14 @@ def search_products(args: SearchProductsInput, customer_id: int) -> dict:
             rows = _search_by_meaning(s, args, query_vector)
         if rows is None:
             rows, mode = _search_by_keyword(s, args), "keyword"
+        log.info(
+            "search_products: mode=%s, query=%r, category=%s, max_price=%s -> %d result(s)",
+            mode,
+            args.query,
+            args.category,
+            args.max_price,
+            len(rows),
+        )
         return {
             "search_mode": mode,
             "results": [
@@ -144,17 +152,28 @@ def _embed_query_or_none(query: str) -> list[float] | None:
 
 def _products_are_embedded(s: Session) -> bool:
     model = get_settings().gemini_embedding_model
-    return bool(s.scalar(select(func.count()).select_from(ProductEmbedding).where(ProductEmbedding.model == model)))
+    count = s.scalar(select(func.count()).select_from(ProductEmbedding).where(ProductEmbedding.model == model))
+    if not count:
+        log.warning("No product vectors for %s, using keywords. Run: python -m shopassist.embed_products", model)
+    return bool(count)
 
 
 def _search_by_meaning(s: Session, args: SearchProductsInput, query_vector: list[float]) -> list[Product]:
     distance = ProductEmbedding.embedding.cosine_distance(query_vector)  # SQL: embedding <=> :query
     stmt = (
-        select(Product)
+        select(Product, distance.label("distance"))
         .join(ProductEmbedding, ProductEmbedding.sku == Product.sku)
-        .where(ProductEmbedding.model == get_settings().gemini_embedding_model, distance <= MAX_DISTANCE)
+        .where(ProductEmbedding.model == get_settings().gemini_embedding_model)
     )
-    return list(s.scalars(_filter(stmt, args).order_by(distance).limit(args.limit)))
+    # Take the nearest few, then apply the cut-off here (same result as filtering in SQL, since they are
+    # sorted), so the log can also show the products that just missed it.
+    nearest = s.execute(_filter(stmt, args).order_by(distance).limit(args.limit)).all()
+    log.info(
+        "Nearest by meaning (cut-off %.2f): %s",
+        MAX_DISTANCE,
+        ", ".join(f"{p.name} {d:.3f}{'' if d <= MAX_DISTANCE else ' (too far)'}" for p, d in nearest) or "none",
+    )
+    return [p for p, d in nearest if d <= MAX_DISTANCE]
 
 
 def _search_by_keyword(s: Session, args: SearchProductsInput) -> list[Product]:

@@ -16,8 +16,11 @@ from pydantic import BaseModel, Field
 
 from shopassist.agents import AgentConfigError, AgentError, BaseAgent, create_agent
 from shopassist.db import get_session
+from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer
 
+# Uvicorn sets up only its own loggers (the access log), so switch ours on when the app loads.
+setup_logging()
 log = logging.getLogger(__name__)
 
 app = FastAPI(title="ShopAssist API", version="0.2.0")
@@ -141,6 +144,9 @@ def chat(
 
     if conversation_id is None:
         conversation_id = store.save(conversation)  # only after the first answer succeeded
+        log.info("Customer %s started conversation %s (%d in memory)", customer_id, conversation_id, store.count())
+    else:
+        log.info("Customer %s continued conversation %s", customer_id, conversation_id)
 
     return ChatResponse(
         conversation_id=conversation_id,

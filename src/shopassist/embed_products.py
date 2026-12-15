@@ -10,6 +10,7 @@ from sqlalchemy import select
 from shopassist.config import get_settings
 from shopassist.db import get_session
 from shopassist.embeddings import content_hash, embed_documents, product_text
+from shopassist.logging_setup import setup_logging
 from shopassist.models import Product, ProductEmbedding
 
 
@@ -37,5 +38,6 @@ def embed_products(embed: Callable[[list[str]], list[list[float]]] = embed_docum
 
 
 if __name__ == "__main__":
+    setup_logging()
     count = embed_products()
     print(f"Embedded {count} product(s) with {get_settings().gemini_embedding_model}." if count else "All up to date.")

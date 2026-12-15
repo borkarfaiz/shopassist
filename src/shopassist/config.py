@@ -12,6 +12,8 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://shopassist:shopassist@localhost:55432/shopassist"
     sql_echo: bool = False  # print every SQL query to the console (handy while learning/debugging)
+    # How much ShopAssist logs. INFO: each step (model calls, tools, search). DEBUG: also message text and tool output.
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     # Which LLM runs the agent. Switching provider only needs this line plus that provider's key.
     llm_provider: Literal["gemini", "anthropic"] = "gemini"

@@ -12,6 +12,7 @@ from rich.markdown import Markdown
 from shopassist.agents import AgentConfigError, AgentError, create_agent
 from shopassist.config import get_settings
 from shopassist.db import get_session
+from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer
 
 console = Console()
@@ -28,6 +29,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Chat with ShopAssist")
     parser.add_argument("--customer", type=int, default=1, help="signed-in customer id (1-5)")
     args = parser.parse_args()
+    setup_logging()  # LOG_LEVEL=WARNING in .env hides the step-by-step lines
 
     with get_session() as s:
         customer = s.get(Customer, args.customer)

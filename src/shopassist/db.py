@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from shopassist.config import get_settings
 
 settings = get_settings()
-engine = create_engine(settings.database_url, pool_pre_ping=True, echo=settings.sql_echo)
+# SQL_ECHO is handled in logging_setup.py (echo=True here would print every query twice).
+engine = create_engine(settings.database_url, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 

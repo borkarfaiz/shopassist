@@ -9,6 +9,8 @@ Gemini embeds the two sides of a search differently, so always use the matching 
 """
 
 import hashlib
+import logging
+import time
 from functools import lru_cache
 
 from google import genai
@@ -18,6 +20,8 @@ from shopassist.config import get_settings
 from shopassist.models import EMBEDDING_DIM
 
 BATCH_SIZE = 100  # the most texts Gemini embeds in one request
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddingError(Exception):
@@ -53,9 +57,11 @@ def _client() -> genai.Client:
 
 
 def _embed(texts: list[str], task_type: str) -> list[list[float]]:
+    model = get_settings().gemini_embedding_model
+    started = time.perf_counter()
     try:
         response = _client().models.embed_content(
-            model=get_settings().gemini_embedding_model,
+            model=model,
             contents=texts,
             config=types.EmbedContentConfig(task_type=task_type, output_dimensionality=EMBEDDING_DIM),
         )
@@ -65,4 +71,12 @@ def _embed(texts: list[str], task_type: str) -> list[list[float]]:
     # Some models merge several inputs into one vector; that would silently pair texts with wrong vectors.
     if len(vectors) != len(texts) or any(not v for v in vectors):
         raise EmbeddingError(f"Expected {len(texts)} vectors, got {len(vectors)}")
+    log.info(
+        "Gemini embedded %d text(s) as %s with %s: %d numbers each, %.0f ms",
+        len(texts),
+        task_type,
+        model,
+        len(vectors[0]),
+        (time.perf_counter() - started) * 1000,
+    )
     return vectors

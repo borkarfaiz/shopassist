@@ -11,6 +11,9 @@ BaseAgent owns the loop. Each provider (AnthropicAgent, GeminiAgent) only transl
 our types (ToolCall, ToolResult, ModelTurn) and its own API format.
 """
 
+import json
+import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +25,8 @@ from shopassist.config import get_settings
 from shopassist.tools import execute_tool
 
 MAX_TURNS = 8  # hard cap so a confused model can't loop (and spend) forever
+
+log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are ShopAssist, the customer-support and shopping assistant for an \
 online electronics & lifestyle store.
@@ -136,27 +141,64 @@ class BaseAgent(ABC):
     def _run_loop(self, user_text: str, emit: OnEvent) -> AgentResult:
         usage = Usage()
         all_calls: list[ToolCall] = []
+        # The message itself only at DEBUG: customer text can hold personal data, so keep it out of normal logs.
+        log.info(
+            "Customer %s sent a message (%d chars), history has %d item(s)",
+            self.customer_id,
+            len(user_text),
+            len(self.history),
+        )
+        log.debug("Message: %r", user_text)
         self._add_user_message(user_text)
 
-        for _ in range(MAX_TURNS):
+        for turn_no in range(1, MAX_TURNS + 1):
+            started = time.perf_counter()
             turn = self._call_model()
             usage.api_calls += 1
             usage.input_tokens += turn.input_tokens
             usage.output_tokens += turn.output_tokens
+            log.info(
+                "Model call %d: %d in / %d out tokens, %.1fs -> %s",
+                turn_no,
+                turn.input_tokens,
+                turn.output_tokens,
+                time.perf_counter() - started,
+                f"wants {len(turn.tool_calls)} tool call(s)" if turn.tool_calls else "final answer",
+            )
 
             if not turn.tool_calls:
+                log.info(
+                    "Answered with %d model call(s), %d tool call(s), %d in / %d out tokens in total",
+                    usage.api_calls,
+                    len(all_calls),
+                    usage.input_tokens,
+                    usage.output_tokens,
+                )
                 return AgentResult(turn.text, usage, all_calls)
 
             all_calls.extend(turn.tool_calls)
             self._add_tool_results([self._run_tool(call, emit) for call in turn.tool_calls])
 
+        log.warning("Stopped after MAX_TURNS=%d model calls without a final answer", MAX_TURNS)
         return AgentResult(
             "Sorry, I couldn't finish that request. Let me hand you to a human agent.", usage, all_calls
         )
 
     def _run_tool(self, call: ToolCall, emit: OnEvent) -> ToolResult:
         emit("tool_call", {"name": call.name, "input": call.input})
+        started = time.perf_counter()
         output, is_error = execute_tool(call.name, call.input, self.customer_id)
+        log.log(
+            logging.WARNING if is_error else logging.INFO,
+            "Tool %s(%s) -> %s, %d chars, %.0f ms",
+            call.name,
+            json.dumps(call.input),
+            "ERROR" if is_error else "ok",
+            len(output),
+            (time.perf_counter() - started) * 1000,
+        )
+        # Exactly what the model will read. DEBUG only: order results contain the customer's details.
+        log.debug("Tool %s output: %s", call.name, output)
         emit("tool_result", {"name": call.name, "output": output, "error": is_error})
         return ToolResult(call, output, is_error)
 
