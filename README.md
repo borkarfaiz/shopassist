@@ -1,8 +1,8 @@
-﻿# ShopAssist
+# ShopAssist
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
 
-> Status: **Day 1**: a hand-written agent loop with tool calling against a Postgres database.
+> Status: **Day 2 (in progress)**: the hand-written agent loop, now also served as a FastAPI `/chat` API.
 
 ## Quickstart
 
@@ -16,6 +16,21 @@ uv run python -m shopassist.cli --customer 1
 ```
 
 Try: *"Where is my order #1042?"* or *"Show me wireless headphones under $150"*.
+
+## The API
+
+```powershell
+uv run uvicorn shopassist.api:app --reload
+```
+
+Open http://127.0.0.1:8000/docs, then call `POST /chat` with the header `X-Customer-Id: 1` and the body
+`{"message": "Where is my order #1042?"}`. Send the returned `conversation_id` with your next message to continue the
+conversation.
+
+- A conversation belongs to the customer who started it. Anyone else gets `404`.
+- A second message while the first is still being answered gets `409`.
+- `X-Customer-Id` is a **development stand-in for login**: any client can set it. It will be replaced by a verified token.
+- Conversations live in server memory, so a restart forgets them. Day 3 moves them to Postgres.
 
 ## Choosing the model
 
