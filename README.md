@@ -2,7 +2,7 @@
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
 
-> Status: **Day 2 (in progress)**: the hand-written agent loop, now also served as a FastAPI `/chat` API.
+> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API, with product search by meaning (pgvector).
 
 ## Quickstart
 
@@ -12,6 +12,7 @@ uv sync                               # install dependencies
 copy .env.example .env                # then put your GEMINI_API_KEY in .env
 uv run alembic upgrade head           # create tables
 uv run python -m shopassist.seed      # load demo catalog, customers, orders
+uv run python -m shopassist.embed_products   # embed products for search by meaning (needs GEMINI_API_KEY)
 uv run python -m shopassist.cli --customer 1
 ```
 
@@ -48,3 +49,18 @@ The loop and tools are shared (`agents/base.py`). `AnthropicAgent` and `GeminiAg
 3. Repeat until it answers without asking for a tool, with a hard cap on iterations.
 
 Tools never trust the model about *who* the customer is. The `customer_id` comes from the session, so a prompt like "show me order 1050" can't read another customer's order.
+
+## Search by meaning (day 2)
+
+`search_products` embeds the customer's words with Gemini (`gemini-embedding-001`, 768 numbers) and asks Postgres for
+the products whose vectors are closest (pgvector cosine distance, HNSW index). "Something to listen to music on the
+train" finds headphones although no product mentions music or trains.
+
+- Vectors live in `product_embeddings`, keyed by SKU and model, apart from `products`, so re-seeding keeps them.
+  `embed_products` only re-embeds products whose text changed.
+- Products further than `MAX_DISTANCE` (0.40) are left out: vector search always returns a nearest product, so
+  "pizza" would otherwise return an air fryer. Measured on this catalog, good matches score 0.22 to 0.41 and junk 0.43+.
+- If embedding fails (no key, rate limit) or products aren't embedded yet, search falls back to keyword matching.
+  The tool result says which one ran (`search_mode`).
+- Tests never call the embedding API: they use hand-made vectors stored under a separate model name.
+

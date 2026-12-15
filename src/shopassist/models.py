@@ -1,8 +1,11 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import ForeignKey, Numeric, String, Text
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+EMBEDDING_DIM = 768  # Gemini can return 3072, 1536 or 768 numbers; 768 is smaller and still accurate
 
 
 class Base(DeclarativeBase):
@@ -60,3 +63,28 @@ class OrderItem(Base):
 
     order: Mapped[Order] = relationship(back_populates="items")
     product: Mapped[Product] = relationship()
+
+
+class ProductEmbedding(Base):
+    """A product's meaning as a vector, for search by meaning.
+
+    Kept apart from `products` on purpose: the seed script wipes `products`, and embeddings cost
+    API calls to rebuild. Joined on `sku`, with no foreign key, so wiping products leaves these alone.
+    """
+
+    __tablename__ = "product_embeddings"
+    __table_args__ = (
+        # Approximate nearest-neighbour index for cosine distance, so search stays fast with many products.
+        Index(
+            "ix_product_embeddings_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    sku: Mapped[str] = mapped_column(String(40), primary_key=True)
+    # Part of the key: vectors from different models can't be compared, so each model keeps its own.
+    model: Mapped[str] = mapped_column(String(80), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64))  # re-embed only when the product text changes
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))

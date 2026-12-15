@@ -11,30 +11,45 @@ logged-in session. The model can never ask for another customer's data.
 """
 
 import json
+import logging
 from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import or_, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.orm import Session, selectinload
 
+from shopassist import embeddings
+from shopassist.config import get_settings
 from shopassist.db import get_session
-from shopassist.models import Order, OrderItem, Product
+from shopassist.models import Order, OrderItem, Product, ProductEmbedding
+
+# Cosine distance runs from 0 (same meaning) to 2 (opposite). Products further than this from the
+# question are left out, because vector search always finds a "nearest" product, relevant or not.
+# Measured on our catalog with gemini-embedding-001: good matches 0.22-0.41, junk ("pizza") 0.43+.
+# The ranges overlap, so re-measure after changing the embedding model or the catalog.
+MAX_DISTANCE = 0.40
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 1. schemas for Claude
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_products",
         "description": (
-            "Search the store's product catalog by keyword, optionally filtered by category "
+            "Search the store's product catalog by meaning, optionally filtered by category "
             "and max price. Use this whenever the customer asks about products, prices, "
-            "availability, or wants a recommendation. Returns up to `limit` matching "
-            "products with price and stock. Categories: audio, computers, home, apparel, fitness."
+            "availability, or wants a recommendation. Describe what they need in plain words, "
+            "e.g. 'quiet headphones for travel'. Returns up to `limit` products, closest match first, "
+            "with price and stock. Categories: audio, computers, home, apparel, fitness."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Keywords, e.g. 'wireless headphones'"},
+                "query": {
+                    "type": "string",
+                    "description": "What the customer is looking for, e.g. 'wireless headphones'",
+                },
                 "category": {
                     "type": "string",
                     "enum": ["audio", "computers", "home", "apparel", "fitness"],
@@ -95,17 +110,16 @@ def _money(value: Decimal) -> str:
 
 
 def search_products(args: SearchProductsInput, customer_id: int) -> dict:
-    # Day 1: simple keyword match. Day 2 replaces this with pgvector semantic search.
-    words = [w for w in args.query.lower().split() if len(w) > 2] or [args.query.lower()]
-    stmt = select(Product)
-    stmt = stmt.where(or_(*[Product.name.ilike(f"%{w}%") | Product.description.ilike(f"%{w}%") for w in words]))
-    if args.category:
-        stmt = stmt.where(Product.category == args.category)
-    if args.max_price is not None:
-        stmt = stmt.where(Product.price <= args.max_price)
+    """Search by meaning (embeddings + pgvector); fall back to keywords if that's unavailable."""
     with get_session() as s:
-        rows = s.scalars(stmt.order_by(Product.price).limit(args.limit)).all()
+        rows, mode = None, "meaning"
+        query_vector = _embed_query_or_none(args.query)
+        if query_vector is not None and _products_are_embedded(s):
+            rows = _search_by_meaning(s, args, query_vector)
+        if rows is None:
+            rows, mode = _search_by_keyword(s, args), "keyword"
         return {
+            "search_mode": mode,
             "results": [
                 {
                     "sku": p.sku,
@@ -116,8 +130,47 @@ def search_products(args: SearchProductsInput, customer_id: int) -> dict:
                     "description": p.description,
                 }
                 for p in rows
-            ]
+            ],
         }
+
+
+def _embed_query_or_none(query: str) -> list[float] | None:
+    try:
+        return embeddings.embed_query(query)
+    except embeddings.EmbeddingError as e:
+        log.warning("Search by meaning unavailable, using keywords: %s", e)
+        return None
+
+
+def _products_are_embedded(s: Session) -> bool:
+    model = get_settings().gemini_embedding_model
+    return bool(s.scalar(select(func.count()).select_from(ProductEmbedding).where(ProductEmbedding.model == model)))
+
+
+def _search_by_meaning(s: Session, args: SearchProductsInput, query_vector: list[float]) -> list[Product]:
+    distance = ProductEmbedding.embedding.cosine_distance(query_vector)  # SQL: embedding <=> :query
+    stmt = (
+        select(Product)
+        .join(ProductEmbedding, ProductEmbedding.sku == Product.sku)
+        .where(ProductEmbedding.model == get_settings().gemini_embedding_model, distance <= MAX_DISTANCE)
+    )
+    return list(s.scalars(_filter(stmt, args).order_by(distance).limit(args.limit)))
+
+
+def _search_by_keyword(s: Session, args: SearchProductsInput) -> list[Product]:
+    words = [w for w in args.query.lower().split() if len(w) > 2] or [args.query.lower()]
+    stmt = select(Product).where(
+        or_(*[Product.name.ilike(f"%{w}%") | Product.description.ilike(f"%{w}%") for w in words])
+    )
+    return list(s.scalars(_filter(stmt, args).order_by(Product.price).limit(args.limit)))
+
+
+def _filter(stmt: Select, args: SearchProductsInput) -> Select:
+    if args.category:
+        stmt = stmt.where(Product.category == args.category)
+    if args.max_price is not None:
+        stmt = stmt.where(Product.price <= args.max_price)
+    return stmt
 
 
 def get_order(args: GetOrderInput, customer_id: int) -> dict:

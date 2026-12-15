@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.8-flash"
     # How hard the model thinks before answering. Higher is slower. Unset = the model's default.
     gemini_thinking_level: Literal["minimal", "low", "medium", "high"] | None = None
+    # Turns text into vectors for search by meaning. Uses GEMINI_API_KEY, whichever LLM_PROVIDER you pick.
+    gemini_embedding_model: str = "gemini-embedding-001"
 
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-opus-5-5"
