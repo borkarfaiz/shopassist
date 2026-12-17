@@ -2,7 +2,7 @@
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
 
-> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API, with product search by meaning and answers from policy documents (RAG with pgvector).
+> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
 
 ## Quickstart
 
@@ -44,6 +44,21 @@ conversation.
 - A second message while the first is still being answered gets `409`.
 - `X-Customer-Id` is a **development stand-in for login**: any client can set it. It will be replaced by a verified token.
 - Conversations live in server memory, so a restart forgets them. Day 3 moves them to Postgres.
+
+## The chat page
+
+A small Streamlit page in the browser that calls the API above. Start the API first, then in a second terminal:
+
+```powershell
+uv run streamlit run src/shopassist/ui.py
+```
+
+It opens http://localhost:8501. Pick a customer in the sidebar (1 or 2; a dev stand-in for login), then chat. Under each
+answer, **Tools used** shows which tools the agent called, with what input, and how many tokens it took.
+
+The page is thin on purpose: it only calls `/chat` (through `chat_client.py`) and has no agent or database code, so it
+stays the same when the backend changes. In VS Code, the **API + chat page** launch configuration starts both in the
+debugger. Set `API_URL` in `.env` if the API runs somewhere other than http://127.0.0.1:8000.
 
 ## Choosing the model
 

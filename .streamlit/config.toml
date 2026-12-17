@@ -1,0 +1,7 @@
+[server]
+# Only this computer can open the page. Without this, anyone on your network could, and pick any customer ID.
+address = "localhost"
+
+[browser]
+# Don't send usage statistics to Streamlit.
+gatherUsageStats = false

@@ -13,6 +13,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Embed policy documents (after editing `docs/policies/*.md`): `uv run python -m shopassist.embed_policies`
 - Chat CLI: `uv run python -m shopassist.cli --customer 1`
 - API: `uv run uvicorn shopassist.api:app --reload` (docs at http://127.0.0.1:8000/docs)
+- Chat page (API must be running): `uv run streamlit run src/shopassist/ui.py` (http://localhost:8501)
 - Tests: `uv run pytest`
 - Lint/format: `uv run ruff check --fix . ; uv run ruff format .`
 
@@ -27,6 +28,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/embeddings.py` – Gemini embeddings (documents vs queries); `embed_products.py` – incremental embedding script
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
 - `src/shopassist/api.py` – FastAPI `/chat`; in-memory conversations per customer (dev header `X-Customer-Id`)
+- `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI)
 - `alembic/` – migrations; `tests/` – pytest
 
 ## Rules

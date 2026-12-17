@@ -6,7 +6,10 @@
             "type": "debugpy",
             "request": "launch",
             "module": "shopassist.cli",
-            "args": ["--customer", "1"],
+            "args": [
+                "--customer",
+                "1"
+            ],
             "cwd": "${workspaceFolder}",
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "console": "integratedTerminal",
@@ -17,7 +20,27 @@
             "type": "debugpy",
             "request": "launch",
             "module": "uvicorn",
-            "args": ["shopassist.api:app", "--port", "8000"],
+            "args": [
+                "shopassist.api:app",
+                "--port",
+                "8000"
+            ],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "ShopAssist chat page",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "streamlit",
+            "args": [
+                "run",
+                "src/shopassist/ui.py",
+                "--server.headless",
+                "true"
+            ],
             "cwd": "${workspaceFolder}",
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "console": "integratedTerminal",
@@ -42,6 +65,15 @@
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "console": "integratedTerminal",
             "justMyCode": true
+        }
+    ],
+    "compounds": [
+        {
+            "name": "API + chat page",
+            "configurations": [
+                "ShopAssist API",
+                "ShopAssist chat page"
+            ]
         }
     ]
 }
