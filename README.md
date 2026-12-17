@@ -2,7 +2,7 @@
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
 
-> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API, with product search by meaning (pgvector).
+> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API, with product search by meaning and answers from policy documents (RAG with pgvector).
 
 ## Quickstart
 
@@ -13,10 +13,22 @@ copy .env.example .env                # then put your GEMINI_API_KEY in .env
 uv run alembic upgrade head           # create tables
 uv run python -m shopassist.seed      # load demo catalog, customers, orders
 uv run python -m shopassist.embed_products   # embed products for search by meaning (needs GEMINI_API_KEY)
+uv run python -m shopassist.embed_policies   # embed the policy documents in docs/policies
 uv run python -m shopassist.cli --customer 1
 ```
 
-Try: *"Where is my order #1042?"* or *"Show me wireless headphones under $150"*.
+Try: *"Where is my order #1042?"*, *"Show me wireless headphones under $150"* or *"Can I return opened headphones?"*.
+
+### Resetting the data
+
+| Goal | Commands |
+|---|---|
+| Reset demo products, customers and orders | `uv run python -m shopassist.seed` (vectors are kept: they live in separate tables) |
+| Rebuild all vectors from scratch | `docker compose exec db psql -U shopassist -d shopassist -c "TRUNCATE product_embeddings, policy_chunks"`, then `embed_products` and `embed_policies` |
+| Start completely fresh | `docker compose down -v` (deletes the database volume), then every Quickstart step from `docker compose up -d` |
+
+Running `pytest` also re-seeds this database (the tests use it), so demo data you changed by hand is reset. Test vectors are
+stored under a fake model name and deleted afterwards, so the real ones are untouched.
 
 ## The API
 
@@ -63,4 +75,18 @@ train" finds headphones although no product mentions music or trains.
 - If embedding fails (no key, rate limit) or products aren't embedded yet, search falls back to keyword matching.
   The tool result says which one ran (`search_mode`).
 - Tests never call the embedding API: they use hand-made vectors stored under a separate model name.
+
+## Answers from policy documents (day 2)
+
+The store's policies live as Markdown in `docs/policies/` (returns, shipping, warranty, payment, how to order). They
+are fictional, written for this demo. The agent answers policy questions only from them, and says which one it used.
+
+- **Chunking:** each `##` section is one chunk, embedded together with its document and section titles for context.
+  The documents are short and well structured; long PDFs would instead be cut into overlapping fixed-size pieces.
+- **Agentic RAG:** retrieval is a tool (`search_policies`), so the model searches only when a question needs it,
+  instead of searching on every message.
+- `embed_policies` keeps the `policy_chunks` table in step with the files: it embeds new or edited sections and
+  deletes removed ones. Run it after editing a document.
+- Same safety net as products: a distance cut-off (`POLICY_MAX_DISTANCE`), so an uncovered question ("do you ship to
+  Mars?") finds nothing and the agent says it doesn't know; and a keyword fallback that reads the files directly.
 

@@ -88,3 +88,29 @@ class ProductEmbedding(Base):
     model: Mapped[str] = mapped_column(String(80), primary_key=True)
     content_hash: Mapped[str] = mapped_column(String(64))  # re-embed only when the product text changes
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+
+
+class PolicyChunk(Base):
+    """One section of a policy document (docs/policies/*.md), with its meaning as a vector.
+
+    The text is stored too, so search can answer straight from the database. The Markdown files
+    stay the source of truth: embed_policies keeps this table in step with them.
+    """
+
+    __tablename__ = "policy_chunks"
+    __table_args__ = (
+        Index(
+            "ix_policy_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    chunk_id: Mapped[str] = mapped_column(String(200), primary_key=True)  # e.g. "returns#refunds"
+    model: Mapped[str] = mapped_column(String(80), primary_key=True)  # same reason as ProductEmbedding
+    document: Mapped[str] = mapped_column(String(200))  # e.g. "Returns and refunds"
+    section: Mapped[str] = mapped_column(String(200))  # e.g. "Refunds"
+    content: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))

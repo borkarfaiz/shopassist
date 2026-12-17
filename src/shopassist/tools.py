@@ -12,6 +12,7 @@ logged-in session. The model can never ask for another customer's data.
 
 import json
 import logging
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -19,16 +20,21 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from shopassist import embeddings
+from shopassist import embeddings, policies
 from shopassist.config import get_settings
 from shopassist.db import get_session
-from shopassist.models import Order, OrderItem, Product, ProductEmbedding
+from shopassist.models import Order, OrderItem, PolicyChunk, Product, ProductEmbedding
 
 # Cosine distance runs from 0 (same meaning) to 2 (opposite). Products further than this from the
 # question are left out, because vector search always finds a "nearest" product, relevant or not.
 # Measured on our catalog with gemini-embedding-001: good matches 0.22-0.41, junk ("pizza") 0.43+.
 # The ranges overlap, so re-measure after changing the embedding model or the catalog.
 MAX_DISTANCE = 0.40
+# The same idea for policy sections. Measured with gemini-embedding-001: right sections 0.23-0.36,
+# questions the documents don't cover 0.37-0.41. Kept generous on purpose: a missed section makes the
+# agent wrongly say "I don't know", while an extra one is harmless because the prompt tells the model
+# to answer only from sections that actually answer the question.
+POLICY_MAX_DISTANCE = 0.40
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +81,24 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "search_policies",
+        "description": (
+            "Search the store's policy and help documents: returns and refunds, shipping and delivery, "
+            "warranty, payment, and how to order, change or cancel an order on the website, and how to "
+            "contact support. Use this for ANY question about how the store works. Describe the question "
+            "in plain words, e.g. 'return opened headphones'. Returns the closest sections with their "
+            "document name. An empty list means the documents don't cover it."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "The customer's question in plain words"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "list_my_orders",
         "description": (
             "List the current customer's most recent orders (number, date, status, total). "
@@ -96,6 +120,11 @@ class SearchProductsInput(BaseModel):
     limit: int = Field(default=5, ge=1, le=10)
 
 
+class SearchPoliciesInput(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    limit: int = Field(default=3, ge=1, le=5)
+
+
 class GetOrderInput(BaseModel):
     order_id: int = Field(gt=0)
 
@@ -112,11 +141,10 @@ def _money(value: Decimal) -> str:
 def search_products(args: SearchProductsInput, customer_id: int) -> dict:
     """Search by meaning (embeddings + pgvector); fall back to keywords if that's unavailable."""
     with get_session() as s:
-        rows, mode = None, "meaning"
         query_vector = _embed_query_or_none(args.query)
         if query_vector is not None and _products_are_embedded(s):
-            rows = _search_by_meaning(s, args, query_vector)
-        if rows is None:
+            rows, mode = _search_by_meaning(s, args, query_vector), "meaning"
+        else:
             rows, mode = _search_by_keyword(s, args), "keyword"
         log.info(
             "search_products: mode=%s, query=%r, category=%s, max_price=%s -> %d result(s)",
@@ -192,6 +220,67 @@ def _filter(stmt: Select, args: SearchProductsInput) -> Select:
     return stmt
 
 
+def search_policies(args: SearchPoliciesInput, customer_id: int) -> dict:
+    """Same pattern as search_products: by meaning, falling back to keywords if that's unavailable."""
+    with get_session() as s:
+        query_vector = _embed_query_or_none(args.query)
+        if query_vector is not None and _policies_are_embedded(s):
+            results, mode = _search_policies_by_meaning(s, args, query_vector), "meaning"
+        else:
+            results, mode = _search_policies_by_keyword(args), "keyword"
+    log.info(
+        "search_policies: mode=%s, query=%r -> %s",
+        mode,
+        args.query,
+        ", ".join(f"{r['document']} > {r['section']}" for r in results) or "no results",
+    )
+    return {"search_mode": mode, "results": results}
+
+
+def _policies_are_embedded(s: Session) -> bool:
+    model = get_settings().gemini_embedding_model
+    count = s.scalar(select(func.count()).select_from(PolicyChunk).where(PolicyChunk.model == model))
+    if not count:
+        log.warning("No policy vectors for %s, using keywords. Run: python -m shopassist.embed_policies", model)
+    return bool(count)
+
+
+def _search_policies_by_meaning(s: Session, args: SearchPoliciesInput, query_vector: list[float]) -> list[dict]:
+    distance = PolicyChunk.embedding.cosine_distance(query_vector)
+    stmt = (
+        select(PolicyChunk, distance.label("distance"))
+        .where(PolicyChunk.model == get_settings().gemini_embedding_model)
+        .order_by(distance)
+        .limit(args.limit)
+    )
+    nearest = s.execute(stmt).all()
+    log.info(
+        "Nearest policy sections (cut-off %.2f): %s",
+        POLICY_MAX_DISTANCE,
+        ", ".join(f"{c.section} {d:.3f}{'' if d <= POLICY_MAX_DISTANCE else ' (too far)'}" for c, d in nearest)
+        or "none",
+    )
+    return [_policy_result(c.document, c.section, c.content) for c, d in nearest if d <= POLICY_MAX_DISTANCE]
+
+
+def _search_policies_by_keyword(args: SearchPoliciesInput) -> list[dict]:
+    """Read the Markdown files directly, so this works even before anything is embedded."""
+    words = [w for w in re.findall(r"[a-z0-9]+", args.query.lower()) if len(w) > 2]
+    scored = []
+    for chunk in policies.load_chunks():
+        heading, text = chunk.section.lower(), chunk.text.lower()
+        # A word in the heading ("Refunds") says more than the same word somewhere in the text.
+        score = sum(2 * (word in heading) + (word in text) for word in words)
+        if score:
+            scored.append((score, chunk))
+    scored.sort(key=lambda pair: pair[0], reverse=True)  # sort is stable: ties keep document order
+    return [_policy_result(c.document, c.section, c.text) for _, c in scored[: args.limit]]
+
+
+def _policy_result(document: str, section: str, text: str) -> dict:
+    return {"document": document, "section": section, "text": text}
+
+
 def get_order(args: GetOrderInput, customer_id: int) -> dict:
     with get_session() as s:
         order = s.scalar(
@@ -241,6 +330,7 @@ def list_my_orders(args: ListMyOrdersInput, customer_id: int) -> dict:
 # ---------------------------------------------------------------- dispatcher
 _REGISTRY = {
     "search_products": (SearchProductsInput, search_products),
+    "search_policies": (SearchPoliciesInput, search_policies),
     "get_order": (GetOrderInput, get_order),
     "list_my_orders": (ListMyOrdersInput, list_my_orders),
 }

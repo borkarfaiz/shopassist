@@ -10,6 +10,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - New migration: `uv run alembic revision --autogenerate -m "<msg>"` (review the generated file before applying)
 - Seed demo data: `uv run python -m shopassist.seed`
 - Embed products (search by meaning): `uv run python -m shopassist.embed_products`
+- Embed policy documents (after editing `docs/policies/*.md`): `uv run python -m shopassist.embed_policies`
 - Chat CLI: `uv run python -m shopassist.cli --customer 1`
 - API: `uv run uvicorn shopassist.api:app --reload` (docs at http://127.0.0.1:8000/docs)
 - Tests: `uv run pytest`
@@ -24,6 +25,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/agents/factory.py` – `create_agent()` picks the provider from `LLM_PROVIDER`
 - `src/shopassist/cli.py` – interactive REPL
 - `src/shopassist/embeddings.py` – Gemini embeddings (documents vs queries); `embed_products.py` – incremental embedding script
+- `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
 - `src/shopassist/api.py` – FastAPI `/chat`; in-memory conversations per customer (dev header `X-Customer-Id`)
 - `alembic/` – migrations; `tests/` – pytest
 

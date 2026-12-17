@@ -22,6 +22,26 @@
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "console": "integratedTerminal",
             "justMyCode": true
+        },
+        {
+            "name": "Embed policies",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "shopassist.embed_policies",
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Embed products",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "shopassist.embed_products",
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": true
         }
     ]
 }
