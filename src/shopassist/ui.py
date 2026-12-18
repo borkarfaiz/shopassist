@@ -64,7 +64,8 @@ if prompt := st.chat_input("Ask about products, your orders, returns or shipping
         try:
             # A new connection per message: a kept-open one goes stale when the API restarts, and the
             # next message would fail. The cost is tiny next to the seconds the model takes.
-            with st.spinner("Thinking..."), make_client(get_settings().api_url) as client:
+            s = get_settings()
+            with st.spinner("Thinking..."), make_client(s.api_url, s.page_timeout_seconds) as client:
                 reply = send_message(client, int(customer_id), prompt, st.session_state.conversation_id)
         except ChatClientError as e:
             st.error(str(e))

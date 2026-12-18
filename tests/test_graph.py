@@ -1,0 +1,157 @@
+"""Tests for the LangGraph agent. A scripted fake model replaces Gemini/Claude, so no API key is needed.
+
+Most tests keep conversations in memory (InMemorySaver); the last one uses the real Postgres
+checkpointer to show a conversation survives a restart. Orders come from the seed script
+(order 1042 belongs to customer 1).
+"""
+
+import json
+import uuid
+
+import pytest
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from shopassist import graph
+from shopassist.agents import AgentError
+from shopassist.config import Settings
+from shopassist.graph import MAX_TURNS, ConversationNotFound, ShopAssistant, postgres_checkpointer
+from tests.fakes import ScriptedModel, answer, tool_call
+
+
+def make(*replies, **kwargs) -> tuple[ShopAssistant, ScriptedModel]:
+    model = ScriptedModel(replies=list(replies), **kwargs)
+    return ShopAssistant(model, InMemorySaver()), model
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def test_answers_without_tools():
+    assistant, model = make(answer("Hello!"))
+    result = assistant.chat(new_id(), customer_id=1, text="hi")
+
+    assert result.text == "Hello!"
+    assert result.tool_calls == []
+    assert (result.usage.api_calls, result.usage.input_tokens, result.usage.output_tokens) == (1, 10, 5)
+    sent = model.seen[0]
+    assert isinstance(sent[0], SystemMessage)  # the prompt is added on every call, not stored
+    assert isinstance(sent[1], HumanMessage) and sent[1].content == "hi"
+
+
+def test_runs_a_tool_then_answers():
+    assistant, model = make(tool_call("get_order", {"order_id": 1042}), answer("It shipped."))
+    result = assistant.chat(new_id(), customer_id=1, text="Where is order 1042?")
+
+    assert result.text == "It shipped."
+    assert [(c.name, c.input) for c in result.tool_calls] == [("get_order", {"order_id": 1042})]
+    assert result.usage.api_calls == 2
+    tool_message = model.seen[1][-1]
+    assert isinstance(tool_message, ToolMessage)
+    assert json.loads(tool_message.content)["order_id"] == 1042
+
+
+def test_tools_use_the_signed_in_customer_not_the_model():
+    # Customer 2 asks for customer 1's order: the tool runs as customer 2 and finds nothing.
+    assistant, model = make(tool_call("get_order", {"order_id": 1042}), answer("Not found."))
+    assistant.chat(new_id(), customer_id=2, text="Where is order 1042?")
+
+    tool_message = model.seen[1][-1]
+    assert "error" in json.loads(tool_message.content)
+
+
+def test_follow_up_sees_the_earlier_conversation():
+    assistant, model = make(answer("first"), answer("second"))
+    conversation_id = new_id()
+    assistant.chat(conversation_id, customer_id=1, text="one")
+    assistant.chat(conversation_id, customer_id=1, text="two")
+
+    contents = [m.content for m in model.seen[1][1:]]
+    assert contents == ["one", "first", "two"]
+
+
+def test_owner_is_known_and_checked():
+    assistant, _ = make(answer("hi"))
+    conversation_id = new_id()
+    assert assistant.owner(conversation_id) is None
+    assistant.chat(conversation_id, customer_id=1, text="hello")
+    assert assistant.owner(conversation_id) == 1
+
+    with pytest.raises(ConversationNotFound):
+        assistant.chat(conversation_id, customer_id=2, text="let me in")
+
+
+def test_stops_after_max_turns():
+    assistant, model = make(tool_call("list_my_orders", {}), repeat_last=True)
+    result = assistant.chat(new_id(), customer_id=1, text="loop forever")
+
+    assert len(model.seen) == MAX_TURNS
+    assert "human agent" in result.text
+
+
+def test_failed_model_call_drops_the_unfinished_turn():
+    assistant, model = make(answer("first"), RuntimeError("boom"), answer("retried"))
+    conversation_id = new_id()
+    assistant.chat(conversation_id, customer_id=1, text="one")
+
+    with pytest.raises(AgentError):
+        assistant.chat(conversation_id, customer_id=1, text="two")
+    result = assistant.chat(conversation_id, customer_id=1, text="two again")
+
+    assert result.text == "retried"
+    contents = [m.content for m in model.seen[-1][1:]]
+    assert contents == ["one", "first", "two again"]  # the failed "two" is gone
+
+
+def test_failed_first_message_leaves_no_conversation():
+    assistant, _ = make(RuntimeError("boom"))
+    conversation_id = new_id()
+    with pytest.raises(AgentError):
+        assistant.chat(conversation_id, customer_id=1, text="hi")
+    assert assistant.owner(conversation_id) is None
+
+
+def test_conversation_survives_a_restart_with_postgres():
+    conversation_id = new_id()
+    first = ShopAssistant(ScriptedModel(replies=[answer("first")]), postgres_checkpointer())
+    first.chat(conversation_id, customer_id=1, text="one")
+
+    # A new assistant with a new connection: like the API process restarting.
+    model = ScriptedModel(replies=[answer("second")])
+    second = ShopAssistant(model, postgres_checkpointer())
+    try:
+        second.chat(conversation_id, customer_id=1, text="two")
+        assert [m.content for m in model.seen[0][1:]] == ["one", "first", "two"]
+        assert second.owner(conversation_id) == 1
+    finally:
+        second.forget(conversation_id)
+    assert second.owner(conversation_id) is None
+
+
+def test_model_timeout_gives_a_clear_message():
+    assistant, _ = make(TimeoutError("read timed out"))
+    with pytest.raises(AgentError, match="took too long"):
+        assistant.chat(new_id(), customer_id=1, text="hi")
+
+
+@pytest.mark.parametrize("provider", ["gemini", "anthropic"])
+def test_model_calls_have_a_time_limit(monkeypatch, provider):
+    fake = Settings(llm_provider=provider, gemini_api_key="test", anthropic_api_key="test", model_timeout_seconds=12)
+    monkeypatch.setattr(graph, "get_settings", lambda: fake)
+    model = graph.build_chat_model()
+    assert (model.timeout if provider == "gemini" else model.default_request_timeout) == 12
+
+
+def test_turn_left_by_a_crash_is_cleaned_up_before_the_next_message():
+    assistant, model = make(answer("first"), answer("second"))
+    conversation_id = new_id()
+    assistant.chat(conversation_id, customer_id=1, text="one")
+    # What a process that died while running a tool leaves behind: a question and a tool call without a result.
+    crashed = [HumanMessage("lost"), tool_call("list_my_orders", {})]
+    assistant.graph.update_state(assistant._config(conversation_id), {"messages": crashed}, as_node="agent")
+
+    result = assistant.chat(conversation_id, customer_id=1, text="two")
+
+    assert [m.content for m in model.seen[-1][1:]] == ["one", "first", "two"]
+    assert result.usage.api_calls == 1

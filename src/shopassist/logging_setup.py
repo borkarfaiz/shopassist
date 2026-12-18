@@ -15,7 +15,7 @@ def setup_logging() -> None:
     # Libraries (httpx, google-genai, ...) only show warnings and errors, to keep the output readable.
     logging.basicConfig(
         level=logging.WARNING,
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        format="%(asctime)s %(levelname)-7s %(name)s:%(lineno)d: %(message)s",
         datefmt="%H:%M:%S",
     )
     # Our own code ("shopassist.*") logs at the level you choose with LOG_LEVEL.

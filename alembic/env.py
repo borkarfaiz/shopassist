@@ -21,6 +21,17 @@ from shopassist.models import Base  # noqa: E402
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
 target_metadata = Base.metadata
 
+
+def include_object(obj, name, type_, reflected, compare_to):
+    """Leave LangGraph's conversation tables alone: PostgresSaver.setup() creates and upgrades them.
+
+    Without this, autogenerate sees tables that aren't in our models and writes a migration that DROPS
+    them, deleting every saved conversation.
+    """
+    table = obj.table.name if type_ == "index" else name
+    return not (type_ in ("table", "index") and table.startswith("checkpoint"))
+
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
@@ -43,6 +54,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -65,9 +77,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+        context.configure(connection=connection, target_metadata=target_metadata, include_object=include_object)
 
         with context.begin_transaction():
             context.run_migrations()

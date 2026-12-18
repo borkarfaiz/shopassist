@@ -2,7 +2,7 @@
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
 
-> Status: **Day 2 (in progress)**: the hand-written agent loop, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
+> Status: **Day 3 (in progress)**: a LangGraph agent with conversations saved in Postgres, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
 
 ## Quickstart
 
@@ -41,9 +41,12 @@ Open http://127.0.0.1:8000/docs, then call `POST /chat` with the header `X-Custo
 conversation.
 
 - A conversation belongs to the customer who started it. Anyone else gets `404`.
-- A second message while the first is still being answered gets `409`.
+- A second message while the first is still being answered gets `409`. The lock is a Postgres advisory lock
+  (`locks.py`), so it works across API processes and the CLI, and is released if a process crashes.
+- One model call may take `MODEL_TIMEOUT_SECONDS` (30). The chat page waits `PAGE_TIMEOUT_SECONDS` (120) for an answer;
+  the VS Code configuration raises that to an hour so you can pause at breakpoints.
 - `X-Customer-Id` is a **development stand-in for login**: any client can set it. It will be replaced by a verified token.
-- Conversations live in server memory, so a restart forgets them. Day 3 moves them to Postgres.
+- Conversations are saved in Postgres (LangGraph checkpointer), so they survive an API restart.
 
 ## The chat page
 
@@ -68,6 +71,28 @@ Set `LLM_PROVIDER` in `.env`:
 - `anthropic`: needs `ANTHROPIC_API_KEY`
 
 The loop and tools are shared (`agents/base.py`). `AnthropicAgent` and `GeminiAgent` only translate to each API's format.
+
+## The LangGraph agent (day 3)
+
+`graph.py` is the same agent as the hand-written loop in `agents/base.py`, drawn as a graph:
+
+```
+START -> agent --(model asked for tools?)--> tools -> agent -> ... --(final answer)--> END
+```
+
+| | Hand-written (day 1) | LangGraph (day 3) |
+|---|---|---|
+| Loop | `while` loop in `BaseAgent` | `agent` and `tools` nodes plus one conditional edge |
+| Provider formats | Our `GeminiAgent` / `AnthropicAgent` | LangChain's `ChatGoogleGenerativeAI` / `ChatAnthropic` |
+| Tools | `execute_tool(name, input, customer_id)` | The same function, called from our `tools` node |
+| Conversation memory | A Python list in RAM | `PostgresSaver`: the state is saved after every step, keyed by `thread_id` (the conversation id) |
+
+- The signed-in customer is stored in the graph state by our code, never by the model. It is checked on every message.
+- A failed model call (e.g. a rate limit) removes the unfinished turn from the saved state, so the customer can just retry.
+  A turn left behind by a crashed process is removed before the next message.
+- `PostgresSaver.setup()` creates its own `checkpoint*` tables. Alembic is told to ignore them (`alembic/env.py`).
+- The API and CLI use the graph. The hand-written `agents/` package stays as a reference.
+- Continue a saved conversation in the CLI: `uv run python -m shopassist.cli --customer 1 --conversation <id>`.
 
 ## How the agent loop works (day 1)
 

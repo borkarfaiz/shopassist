@@ -16,9 +16,14 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # Where the Streamlit page (ui.py) finds the API.
     api_url: str = "http://127.0.0.1:8000"
+    # How long the page waits for an answer. VS Code's launch.json raises it, so you can pause at a breakpoint.
+    page_timeout_seconds: float = 120
 
     # Which LLM runs the agent. Switching provider only needs this line plus that provider's key.
     llm_provider: Literal["gemini", "anthropic"] = "gemini"
+
+    # The longest one model call may take before we give up on it (Gemini accepts 10 or more).
+    model_timeout_seconds: float = 30
 
     # SecretStr keeps keys out of logs and error messages.
     gemini_api_key: SecretStr | None = None

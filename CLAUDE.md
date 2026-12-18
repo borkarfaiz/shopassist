@@ -21,13 +21,15 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/config.py` – settings from `.env` (pydantic-settings)
 - `src/shopassist/db.py`, `models.py` – SQLAlchemy 2.0 (sync, psycopg 3)
 - `src/shopassist/tools.py` – tool JSON schemas + implementations + `execute_tool` dispatcher
-- `src/shopassist/agents/base.py` – `BaseAgent`: the hand-written agent loop, shared by all providers
+- `src/shopassist/graph.py` – the LangGraph agent (agent + tools nodes) and the Postgres checkpointer; used by the API and CLI
+- `src/shopassist/locks.py` – one message at a time per conversation, across processes (Postgres advisory lock)
+- `src/shopassist/agents/base.py` – `BaseAgent`: the hand-written agent loop (day 1 reference); `SYSTEM_PROMPT`, `MAX_TURNS` and the error types live here
 - `src/shopassist/agents/anthropic_agent.py`, `gemini_agent.py` – translate to each provider's API; no loop logic here
 - `src/shopassist/agents/factory.py` – `create_agent()` picks the provider from `LLM_PROVIDER`
 - `src/shopassist/cli.py` – interactive REPL
 - `src/shopassist/embeddings.py` – Gemini embeddings (documents vs queries); `embed_products.py` – incremental embedding script
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
-- `src/shopassist/api.py` – FastAPI `/chat`; in-memory conversations per customer (dev header `X-Customer-Id`)
+- `src/shopassist/api.py` – FastAPI `/chat`; conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`)
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI)
 - `alembic/` – migrations; `tests/` – pytest
 
@@ -36,6 +38,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Tool results are JSON strings; failures return `is_error: true` with a message the model can act on. Never raise out of `execute_tool`.
 - Validate tool input with Pydantic before touching the DB.
 - Always append the model's full reply (not just text) to `history`.
-- Provider SDK errors become `AgentError` / `AgentConfigError` inside the provider's agent; code outside `agents/` never imports a provider SDK.
+- Provider errors become `AgentError` / `AgentConfigError` where the model is called (`agents/` providers, `graph.py` agent node); the API and CLI only see those two.
 - Keep the agent loop bounded (`MAX_TURNS`).
+- Never let Alembic manage LangGraph's `checkpoint*` tables (filtered in `alembic/env.py`).
+- Tests use `tests/fakes.py` (`ScriptedModel`) instead of a real LLM.
 - Run `uv run ruff check .` and `uv run pytest` before committing.

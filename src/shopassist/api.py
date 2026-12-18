@@ -1,21 +1,26 @@
-"""HTTP API around the agent. The agent loop is unchanged; this is just a second way in, next to cli.py.
+"""HTTP API around the agent (the LangGraph version in graph.py). A second way in, next to cli.py.
 
 Run:  uv run uvicorn shopassist.api:app --reload
 Docs: http://127.0.0.1:8000/docs
 """
 
 import logging
-import threading
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from shopassist.agents import AgentConfigError, AgentError, BaseAgent, create_agent
+from shopassist.agents import AgentConfigError, AgentError
 from shopassist.db import get_session
+from shopassist.graph import (
+    ConversationBusy,
+    ConversationNotFound,
+    ShopAssistant,
+    build_chat_model,
+    postgres_checkpointer,
+)
 from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer
 
@@ -23,7 +28,7 @@ from shopassist.models import Customer
 setup_logging()
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="ShopAssist API", version="0.2.0")
+app = FastAPI(title="ShopAssist API", version="0.3.0")
 
 
 # ---------------------------------------------------------------- request and response shapes
@@ -50,51 +55,19 @@ class ChatResponse(BaseModel):
     usage: UsageOut
 
 
-# ---------------------------------------------------------------- conversation memory
-@dataclass
-class Conversation:
-    customer_id: int  # the owner: nobody else may read or continue it
-    agent: BaseAgent  # holds the history
-    lock: threading.Lock = field(default_factory=threading.Lock)  # one message at a time
+# ---------------------------------------------------------------- the agent
+@lru_cache
+def get_assistant() -> ShopAssistant:
+    """One assistant for the whole app, created on the first request.
 
-
-class ConversationStore:
-    """Conversations kept in this process's memory.
-
-    Known limits, fixed on day 3 by LangGraph's Postgres checkpointer:
-    - a restart forgets every conversation
-    - several server processes don't share memory
-    - nothing is ever removed, so memory grows with the number of conversations
+    Conversations are saved in Postgres by the checkpointer, so they survive a restart and every
+    API process sees the same ones (the in-memory store from day 2 could do neither).
     """
-
-    def __init__(self, agent_factory: Callable[[int], BaseAgent] = create_agent):
-        self.agent_factory = agent_factory
-        self._items: dict[str, Conversation] = {}
-
-    def get(self, conversation_id: str, customer_id: int) -> Conversation | None:
-        conversation = self._items.get(conversation_id)
-        if conversation is None or conversation.customer_id != customer_id:
-            return None
-        return conversation
-
-    def new(self, customer_id: int) -> Conversation:
-        """Create a conversation without saving it yet."""
-        return Conversation(customer_id, self.agent_factory(customer_id))
-
-    def save(self, conversation: Conversation) -> str:
-        conversation_id = uuid.uuid4().hex
-        self._items[conversation_id] = conversation
-        return conversation_id
-
-    def count(self) -> int:
-        return len(self._items)
-
-
-_store = ConversationStore()
-
-
-def get_store() -> ConversationStore:
-    return _store
+    try:
+        return ShopAssistant(build_chat_model(), postgres_checkpointer())
+    except AgentConfigError as e:
+        log.error("Agent is misconfigured: %s", e)
+        raise HTTPException(status_code=500, detail="The assistant is not configured correctly") from None
 
 
 # ---------------------------------------------------------------- who is asking
@@ -114,40 +87,34 @@ def current_customer_id(x_customer_id: Annotated[int, Header(description="DEV ON
 def chat(
     request: ChatRequest,
     customer_id: Annotated[int, Depends(current_customer_id)],
-    store: Annotated[ConversationStore, Depends(get_store)],
+    assistant: Annotated[ShopAssistant, Depends(get_assistant)],
 ) -> ChatResponse:
     conversation_id = request.conversation_id
-    if conversation_id:
-        conversation = store.get(conversation_id, customer_id)
-        if conversation is None:
-            # Same answer whether it doesn't exist or belongs to someone else.
-            raise HTTPException(status_code=404, detail="Conversation not found")
-    else:
-        try:
-            conversation = store.new(customer_id)
-        except AgentConfigError as e:
-            log.error("Agent is misconfigured: %s", e)
-            raise HTTPException(status_code=500, detail="The assistant is not configured correctly") from None
+    if conversation_id is None:
+        conversation_id = uuid.uuid4().hex
+    elif assistant.owner(conversation_id) != customer_id:
+        # Same answer whether it doesn't exist or belongs to someone else.
+        raise HTTPException(status_code=404, detail="Conversation not found")
 
-    if not conversation.lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Still answering your previous message. Try again shortly.")
     try:
-        result = conversation.agent.chat(request.message)
+        result = assistant.chat(conversation_id, customer_id, request.message)
+    except ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found") from None
+    except ConversationBusy as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
     except AgentConfigError as e:
         log.error("Agent is misconfigured: %s", e)
         raise HTTPException(status_code=500, detail="The assistant is not configured correctly") from None
     except AgentError as e:
-        # The agent already dropped the failed turn, so the client can simply retry.
+        # The assistant already dropped the failed turn, so the client can simply retry.
         raise HTTPException(status_code=503, detail=str(e)) from None
-    finally:
-        conversation.lock.release()
 
-    if conversation_id is None:
-        conversation_id = store.save(conversation)  # only after the first answer succeeded
-        log.info("Customer %s started conversation %s (%d in memory)", customer_id, conversation_id, store.count())
-    else:
-        log.info("Customer %s continued conversation %s", customer_id, conversation_id)
-
+    log.info(
+        "Customer %s %s conversation %s",
+        customer_id,
+        "started" if request.conversation_id is None else "continued",
+        conversation_id,
+    )
     return ChatResponse(
         conversation_id=conversation_id,
         reply=result.text,

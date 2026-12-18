@@ -9,15 +9,13 @@ from typing import Any
 
 import httpx
 
-TIMEOUT_SECONDS = 120  # one message can take several model calls and tool calls
-
 
 class ChatClientError(Exception):
     """Something the page should show to the user instead of a reply."""
 
     def __init__(self, message: str, conversation_lost: bool = False):
         super().__init__(message)
-        # True when the API no longer knows the conversation (e.g. it restarted): start a new one.
+        # True when the API doesn't know the conversation (e.g. it was deleted): start a new one.
         self.conversation_lost = conversation_lost
 
 
@@ -30,8 +28,9 @@ class ChatReply:
     output_tokens: int
 
 
-def make_client(api_url: str) -> httpx.Client:
-    return httpx.Client(base_url=api_url, timeout=TIMEOUT_SECONDS)
+def make_client(api_url: str, timeout: float) -> httpx.Client:
+    """timeout: seconds to wait for an answer. One message can take several model calls and tool calls."""
+    return httpx.Client(base_url=api_url, timeout=timeout)
 
 
 def send_message(
@@ -51,7 +50,7 @@ def send_message(
 
     if r.status_code == 404:
         raise ChatClientError(
-            "This conversation was forgotten (the API probably restarted). Starting a new one.",
+            "This conversation no longer exists. Starting a new one.",
             conversation_lost=True,
         )
     if r.is_error:
