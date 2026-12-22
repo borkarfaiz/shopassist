@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+psycopg://shopassist:shopassist@localhost:55432/shopassist"
+    database_url: str = "postgresql+psycopg://shopassist:shopassist@localhost:5444/shopassist"
     sql_echo: bool = False  # print every SQL query to the console (handy while learning/debugging)
     # How much ShopAssist logs. INFO: each step (model calls, tools, search). DEBUG: also message text and tool output.
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

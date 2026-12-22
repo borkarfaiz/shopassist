@@ -7,7 +7,7 @@ An AI customer-support and shopping assistant for an online store, built with Ge
 ## Quickstart
 
 ```powershell
-docker compose up -d                  # Postgres 16 + pgvector on localhost:55432
+docker compose up -d                  # Postgres 16 + pgvector on localhost:5444
 uv sync                               # install dependencies
 copy .env.example .env                # then put your GEMINI_API_KEY in .env
 uv run alembic upgrade head           # create tables
