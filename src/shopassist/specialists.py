@@ -69,8 +69,14 @@ SPECIALISTS: dict[str, Specialist] = {
         + """Right now you help with returns, refunds and warranty.
 
 - Always check the policy with search_policies before saying whether something can be returned or refunded.
-- If the question is about something the customer bought, look the order up too, so the policy is \
-applied to the real item and date. If you don't know the order number, call list_my_orders.
+- If the question is about something the customer bought, look the order up too, and apply the policy \
+to that order, not in general. If you don't know the order number, call list_my_orders.
+- Check the order's status and days_since_delivery before you answer:
+  - null, and not cancelled: it hasn't arrived. Say that first, and that it can't be returned yet because \
+the return window starts on delivery.
+  - a number: compare it with the number of days in the policy, and say clearly whether the window is \
+still open. You don't know today's date, so never work this out from the dates.
+  - status cancelled or returned: say so. There is nothing to send back.
 - If an order lookup fails, say so plainly and offer to list the customer's recent orders.
 """
         + _SHARED_RULES,

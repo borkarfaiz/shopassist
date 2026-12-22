@@ -13,6 +13,7 @@ logged-in session. The model can never ask for another customer's data.
 import json
 import logging
 import re
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -299,6 +300,8 @@ def get_order(args: GetOrderInput, customer_id: int) -> dict:
             "placed_on": order.created_at.date().isoformat(),
             "shipped_on": order.shipped_at.date().isoformat() if order.shipped_at else None,
             "delivered_on": order.delivered_at.date().isoformat() if order.delivered_at else None,
+            # The model doesn't know today's date, so without this it guesses whether a return window is still open.
+            "days_since_delivery": (date.today() - order.delivered_at.date()).days if order.delivered_at else None,
             "carrier": order.carrier,
             "tracking_number": order.tracking_number,
             "total": _money(order.total),

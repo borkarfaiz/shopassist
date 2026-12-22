@@ -1,6 +1,7 @@
 """Tool tests. These need the seeded Postgres (docker compose up -d && seed)."""
 
 import json
+from datetime import date
 
 import pytest
 
@@ -24,6 +25,16 @@ def test_get_order_returns_own_order():
     assert data["status"] == "shipped"
     assert data["tracking_number"]
     assert {i["name"] for i in data["items"]} >= {"Pulse ANC Wireless Headphones"}
+
+
+def test_get_order_says_how_long_ago_it_was_delivered():
+    # The model doesn't know today's date, so it can't work this out from delivered_on.
+    delivered, _ = run("get_order", {"order_id": 1043})
+    expected = (date.today() - date.fromisoformat(delivered["delivered_on"])).days
+    assert delivered["days_since_delivery"] == expected > 0
+
+    in_transit, _ = run("get_order", {"order_id": 1042})
+    assert in_transit["delivered_on"] is None and in_transit["days_since_delivery"] is None
 
 
 def test_get_order_cannot_read_other_customers_order():
