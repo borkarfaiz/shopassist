@@ -6,6 +6,7 @@ checkpointer to show a conversation survives a restart. Orders come from the see
 """
 
 import json
+import logging
 import uuid
 
 import pytest
@@ -34,7 +35,8 @@ def test_answers_without_tools():
 
     assert result.text == "Hello!"
     assert result.tool_calls == []
-    assert (result.usage.api_calls, result.usage.input_tokens, result.usage.output_tokens) == (1, 10, 5)
+    # The supervisor's call (3 in, 1 out) plus the specialist's (10 in, 5 out).
+    assert (result.usage.api_calls, result.usage.input_tokens, result.usage.output_tokens) == (2, 13, 6)
     sent = model.seen[0]
     assert isinstance(sent[0], SystemMessage)  # the prompt is added on every call, not stored
     assert isinstance(sent[1], HumanMessage) and sent[1].content == "hi"
@@ -46,7 +48,7 @@ def test_runs_a_tool_then_answers():
 
     assert result.text == "It shipped."
     assert [(c.name, c.input) for c in result.tool_calls] == [("get_order", {"order_id": 1042})]
-    assert result.usage.api_calls == 2
+    assert result.usage.api_calls == 3  # supervisor, tool request, answer
     tool_message = model.seen[1][-1]
     assert isinstance(tool_message, ToolMessage)
     assert json.loads(tool_message.content)["order_id"] == 1042
@@ -149,9 +151,20 @@ def test_turn_left_by_a_crash_is_cleaned_up_before_the_next_message():
     assistant.chat(conversation_id, customer_id=1, text="one")
     # What a process that died while running a tool leaves behind: a question and a tool call without a result.
     crashed = [HumanMessage("lost"), tool_call("list_my_orders", {})]
-    assistant.graph.update_state(assistant._config(conversation_id), {"messages": crashed}, as_node="agent")
+    assistant.graph.update_state(assistant._config(conversation_id), {"messages": crashed}, as_node="product")
 
     result = assistant.chat(conversation_id, customer_id=1, text="two")
 
     assert [m.content for m in model.seen[-1][1:]] == ["one", "first", "two"]
-    assert result.usage.api_calls == 1
+    assert result.usage.api_calls == 2
+
+
+@pytest.mark.parametrize(("level", "visible"), [("DEBUG", True), ("INFO", False)])
+def test_message_and_reply_are_logged_only_at_debug(caplog, level, visible):
+    # Both can hold personal data, so normal (INFO) logs must not contain them.
+    caplog.set_level(getattr(logging, level), logger="shopassist")
+    assistant, _ = make(answer("It ships to 5 Elm Street."))
+    assistant.chat(new_id(), customer_id=1, text="my address is 5 Elm Street")
+
+    assert ("my address is" in caplog.text) == visible
+    assert ("It ships to" in caplog.text) == visible

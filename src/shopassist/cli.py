@@ -64,6 +64,7 @@ def main() -> None:
         except Exception as e:  # e.g. a network failure: keep the chat open
             console.print(f"[red]Request failed: {type(e).__name__}: {e}[/red]")
             continue
+        console.print(f"  [dim]{result.agent} agent[/dim]")
         for call in result.tool_calls:
             console.print(f"  [dim]-> {call.name}({json.dumps(call.input)})[/dim]")
         console.print(Markdown(result.text))

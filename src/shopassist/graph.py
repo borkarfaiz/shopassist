@@ -1,11 +1,13 @@
-"""The agent as a LangGraph graph, with conversations saved in Postgres.
+"""The agents as a LangGraph graph, with conversations saved in Postgres.
 
-Same idea as the hand-written loop in agents/base.py, drawn as a graph:
+A supervisor picks who answers, then that specialist runs the same loop as agents/base.py:
 
-    START -> agent --(model asked for tools?)--> tools -> agent -> ... --(final answer)--> END
+    START -> supervisor -> product | order | returns --(asked for tools?)--> tools -> same specialist -> ...
+                                                     --(final answer)------> END
 
-- agent: calls the model with the system prompt + the conversation so far
-- tools: runs the tools the model asked for (our own execute_tool, same as before)
+- supervisor: one small model call per customer message; only decides who answers
+- product, order, returns: call the model with their own prompt and tools (specialists.py) + the conversation
+- tools: runs the tools the specialist asked for (our own execute_tool, same as before)
 
 What LangGraph adds over our loop: the state is saved by a "checkpointer" after every step,
 keyed by thread_id (our conversation id). With PostgresSaver, a conversation survives an API
@@ -19,7 +21,15 @@ import time
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -29,7 +39,6 @@ from psycopg_pool import ConnectionPool
 
 from shopassist.agents.base import (
     MAX_TURNS,
-    SYSTEM_PROMPT,
     AgentConfigError,
     AgentError,
     AgentResult,
@@ -39,6 +48,7 @@ from shopassist.agents.base import (
 )
 from shopassist.config import get_settings
 from shopassist.locks import conversation_lock
+from shopassist.specialists import DEFAULT_SPECIALIST, SPECIALISTS, SUPERVISOR_PROMPT, parse_route
 from shopassist.tools import TOOLS, execute_tool
 
 __all__ = [
@@ -53,6 +63,7 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 GIVE_UP = "Sorry, I couldn't finish that request. Let me hand you to a human agent."
+ROUTING_CONTEXT = 6  # how many recent messages the supervisor reads: enough for "and the blue one?"
 
 
 class ConversationNotFound(LookupError):
@@ -64,12 +75,14 @@ class ConversationBusy(AgentError):
 
 
 class ShopState(MessagesState):
-    """What the checkpointer saves per conversation: the messages, plus who the conversation belongs to.
+    """What the checkpointer saves per conversation. All specialists share the same messages.
 
     customer_id is set by OUR code from the signed-in session on every message. The model can't change it.
     """
 
     customer_id: int
+    specialist: str  # who answers the current message; set by the supervisor
+    routing_usage: dict | None  # tokens of the supervisor's latest call, which isn't in the messages
 
 
 # ---------------------------------------------------------------- the model
@@ -107,43 +120,83 @@ def _as_agent_error(e: Exception) -> AgentError:
 
 
 # ---------------------------------------------------------------- the graph
+def _call(model: Runnable, messages: list[BaseMessage], who: str) -> AIMessage:
+    """One model call, with its log line. Provider errors become AgentError here and nowhere else."""
+    started = time.perf_counter()
+    try:
+        reply = model.invoke(messages)
+    except AgentError:
+        raise
+    except Exception as e:
+        log.warning("Model call failed (%s): %s: %s", who, type(e).__name__, e)
+        raise _as_agent_error(e) from e
+    usage = reply.usage_metadata or {}
+    log.info(
+        "Model call (%s): %d in / %d out tokens, %.1fs -> %s",
+        who,
+        usage.get("input_tokens", 0),
+        usage.get("output_tokens", 0),
+        time.perf_counter() - started,
+        f"wants {len(reply.tool_calls)} tool call(s)" if reply.tool_calls else "text",
+    )
+    return reply
+
+
+def _transcript(messages: list[BaseMessage]) -> str:
+    """The last few messages as plain text for the supervisor. Tool calls and their results are left out:
+    they are long, they can hold customer details, and they aren't needed to see the topic."""
+    lines = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            lines.append(f"Customer: {m.text}")
+        elif isinstance(m, AIMessage) and not m.tool_calls:
+            lines.append(f"Assistant: {_text(m)}")
+    return "\n".join(lines[-ROUTING_CONTEXT:])
+
+
 def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
-    model_with_tools = model.bind_tools(TOOLS)  # LangChain accepts our JSON-schema tool definitions as they are
+    def supervisor(state: ShopState) -> dict:
+        """Only decides who answers. Its reply goes in `specialist`, not in the messages, so it never
+        shows up in the conversation and doesn't count towards MAX_TURNS."""
+        previous = state.get("specialist")
+        question = f"Answered last: {previous or 'nobody yet'}\n\n{_transcript(state['messages'])}"
+        reply = _call(model, [SystemMessage(SUPERVISOR_PROMPT), HumanMessage(question)], "supervisor")
+        chosen = parse_route(_text(reply))
+        if chosen is None:
+            chosen = previous or DEFAULT_SPECIALIST
+            log.warning("Supervisor's reply named no single specialist, using %s: %r", chosen, _text(reply)[:80])
+        log.info("Supervisor -> %s", chosen)
+        return {"specialist": chosen, "routing_usage": reply.usage_metadata}
 
-    def agent(state: ShopState) -> dict:
-        messages = state["messages"]
-        # Model calls since the customer's latest message: the same MAX_TURNS cap as the hand-written loop.
-        last_human = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
-        turns = sum(isinstance(m, AIMessage) for m in messages[last_human:])
-        if turns >= MAX_TURNS:
-            log.warning("Stopped after MAX_TURNS=%d model calls without a final answer", MAX_TURNS)
-            return {"messages": [AIMessage(content=GIVE_UP)]}
+    def specialist_node(name: str):
+        """The day 3a agent node, with this specialist's prompt and tools."""
+        specialist = SPECIALISTS[name]
+        model_with_tools = model.bind_tools([t for t in TOOLS if t["name"] in specialist.tools])
 
-        started = time.perf_counter()
-        try:
+        def node(state: ShopState) -> dict:
+            messages = state["messages"]
+            # Model calls since the customer's latest message: the same MAX_TURNS cap as the hand-written loop.
+            last_human = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+            turns = sum(isinstance(m, AIMessage) for m in messages[last_human:])
+            if turns >= MAX_TURNS:
+                log.warning("Stopped after MAX_TURNS=%d model calls without a final answer", MAX_TURNS)
+                return {"messages": [AIMessage(content=GIVE_UP)]}
             # The system prompt is added on every call and never saved, so prompt changes apply to old conversations.
-            reply = model_with_tools.invoke([SystemMessage(SYSTEM_PROMPT), *messages])
-        except AgentError:
-            raise
-        except Exception as e:
-            log.warning("Model call failed: %s: %s", type(e).__name__, e)
-            raise _as_agent_error(e) from e
-        usage = reply.usage_metadata or {}
-        log.info(
-            "Model call %d: %d in / %d out tokens, %.1fs -> %s",
-            turns + 1,
-            usage.get("input_tokens", 0),
-            usage.get("output_tokens", 0),
-            time.perf_counter() - started,
-            f"wants {len(reply.tool_calls)} tool call(s)" if reply.tool_calls else "final answer",
-        )
-        return {"messages": [reply]}
+            reply = _call(model_with_tools, [SystemMessage(specialist.prompt), *messages], f"{name} {turns + 1}")
+            return {"messages": [reply]}
+
+        return node
 
     def tools(state: ShopState) -> dict:
+        allowed = SPECIALISTS[state["specialist"]].tools
         results = []
         for call in state["messages"][-1].tool_calls:
             started = time.perf_counter()
-            output, is_error = execute_tool(call["name"], call["args"], state["customer_id"])
+            if call["name"] in allowed:
+                output, is_error = execute_tool(call["name"], call["args"], state["customer_id"])
+            else:
+                # The shared history shows other specialists' tool calls, so a model may copy one it wasn't given.
+                output, is_error = json.dumps({"error": f"You can only use: {', '.join(allowed)}."}), True
             log.log(
                 logging.WARNING if is_error else logging.INFO,
                 "Tool %s(%s) -> %s, %d chars, %.0f ms",
@@ -164,16 +217,23 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
             )
         return {"messages": results}
 
+    def chosen_specialist(state: ShopState) -> str:
+        return state["specialist"]
+
     def next_step(state: ShopState) -> str:
         last = state["messages"][-1] if state["messages"] else None
         return "tools" if isinstance(last, AIMessage) and last.tool_calls else END
 
+    names = list(SPECIALISTS)
     graph = StateGraph(ShopState)
-    graph.add_node("agent", agent)
+    graph.add_node("supervisor", supervisor)
     graph.add_node("tools", tools)
-    graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", next_step, ["tools", END])
-    graph.add_edge("tools", "agent")
+    graph.add_edge(START, "supervisor")
+    graph.add_conditional_edges("supervisor", chosen_specialist, names)
+    for name in names:
+        graph.add_node(name, specialist_node(name))
+        graph.add_conditional_edges(name, next_step, ["tools", END])
+    graph.add_conditional_edges("tools", chosen_specialist, names)  # back to whoever asked for the tools
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -224,19 +284,23 @@ class ShopAssistant:
 
         new = state["messages"][before:]
         replies = [m for m in new if isinstance(m, AIMessage)]
-        usage = Usage(api_calls=sum(m.usage_metadata is not None for m in replies))
-        for m in replies:
-            usage.input_tokens += (m.usage_metadata or {}).get("input_tokens", 0)
-            usage.output_tokens += (m.usage_metadata or {}).get("output_tokens", 0)
+        # The supervisor's call, plus the specialist's (GIVE_UP is our own text, not a call).
+        usage = Usage(api_calls=1 + sum(m.usage_metadata is not None for m in replies))
+        for tokens in [state["routing_usage"], *(m.usage_metadata for m in replies)]:
+            usage.input_tokens += (tokens or {}).get("input_tokens", 0)
+            usage.output_tokens += (tokens or {}).get("output_tokens", 0)
         calls = [ToolCall(c["id"], c["name"], c["args"]) for m in replies for c in m.tool_calls]
         log.info(
-            "Answered with %d model call(s), %d tool call(s), %d in / %d out tokens in total",
+            "Answered by %s with %d model call(s), %d tool call(s), %d in / %d out tokens in total",
+            state["specialist"],
             usage.api_calls,
             len(calls),
             usage.input_tokens,
             usage.output_tokens,
         )
-        return AgentResult(_text(replies[-1]), usage, calls)
+        text = _text(replies[-1])
+        log.debug("Reply: %r", text)  # DEBUG only, like the customer's message: may hold customer details
+        return AgentResult(text, usage, calls, agent=state["specialist"])
 
     def _drop_unfinished_turn(self, conversation_id: str) -> None:
         """After a failure (e.g. a rate limit), remove everything after the last answer so the customer can retry."""
@@ -248,8 +312,9 @@ class ShopAssistant:
             return
         unfinished = messages[answered[-1] + 1 :]
         if unfinished:
+            # As if a specialist had just given the last answer: the graph then has nothing left to run.
             self.graph.update_state(
-                config, {"messages": [RemoveMessage(id=m.id) for m in unfinished]}, as_node="agent"
+                config, {"messages": [RemoveMessage(id=m.id) for m in unfinished]}, as_node=DEFAULT_SPECIALIST
             )
 
 

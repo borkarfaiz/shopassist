@@ -50,6 +50,7 @@ class UsageOut(BaseModel):
 
 class ChatResponse(BaseModel):
     conversation_id: str
+    agent: str = Field(description="Which specialist answered: product, order or returns")
     reply: str
     tool_calls: list[ToolCallOut]
     usage: UsageOut
@@ -117,6 +118,7 @@ def chat(
     )
     return ChatResponse(
         conversation_id=conversation_id,
+        agent=result.agent,
         reply=result.text,
         tool_calls=[ToolCallOut(name=c.name, input=c.input) for c in result.tool_calls],
         usage=UsageOut(

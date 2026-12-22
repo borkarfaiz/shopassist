@@ -21,7 +21,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/config.py` – settings from `.env` (pydantic-settings)
 - `src/shopassist/db.py`, `models.py` – SQLAlchemy 2.0 (sync, psycopg 3)
 - `src/shopassist/tools.py` – tool JSON schemas + implementations + `execute_tool` dispatcher
-- `src/shopassist/graph.py` – the LangGraph agent (agent + tools nodes) and the Postgres checkpointer; used by the API and CLI
+- `src/shopassist/graph.py` – the LangGraph agents (supervisor, one node per specialist, tools) and the Postgres checkpointer; used by the API and CLI
+- `src/shopassist/specialists.py` – the product, order and returns agents (prompt + allowed tools) and the supervisor's prompt
 - `src/shopassist/locks.py` – one message at a time per conversation, across processes (Postgres advisory lock)
 - `src/shopassist/agents/base.py` – `BaseAgent`: the hand-written agent loop (day 1 reference); `SYSTEM_PROMPT`, `MAX_TURNS` and the error types live here
 - `src/shopassist/agents/anthropic_agent.py`, `gemini_agent.py` – translate to each provider's API; no loop logic here
@@ -38,7 +39,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Tool results are JSON strings; failures return `is_error: true` with a message the model can act on. Never raise out of `execute_tool`.
 - Validate tool input with Pydantic before touching the DB.
 - Always append the model's full reply (not just text) to `history`.
-- Provider errors become `AgentError` / `AgentConfigError` where the model is called (`agents/` providers, `graph.py` agent node); the API and CLI only see those two.
+- Provider errors become `AgentError` / `AgentConfigError` where the model is called (`agents/` providers, `graph.py` `_call`); the API and CLI only see those two.
 - Keep the agent loop bounded (`MAX_TURNS`).
 - Never let Alembic manage LangGraph's `checkpoint*` tables (filtered in `alembic/env.py`).
 - Tests use `tests/fakes.py` (`ScriptedModel`) instead of a real LLM.

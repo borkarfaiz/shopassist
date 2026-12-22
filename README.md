@@ -1,8 +1,8 @@
 # ShopAssist
 
-An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and (soon) LangGraph.
+An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and LangGraph.
 
-> Status: **Day 3 (in progress)**: a LangGraph agent with conversations saved in Postgres, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
+> Status: **Day 3 (in progress)**: a LangGraph supervisor with product, order and returns agents, conversations saved in Postgres, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
 
 ## Quickstart
 
@@ -72,17 +72,32 @@ Set `LLM_PROVIDER` in `.env`:
 
 The loop and tools are shared (`agents/base.py`). `AnthropicAgent` and `GeminiAgent` only translate to each API's format.
 
-## The LangGraph agent (day 3)
+## The LangGraph agents (day 3)
 
-`graph.py` is the same agent as the hand-written loop in `agents/base.py`, drawn as a graph:
+A supervisor picks who answers each message. The chosen specialist then runs the same loop as the hand-written one in
+`agents/base.py`, drawn as a graph (`graph.py`):
 
 ```
-START -> agent --(model asked for tools?)--> tools -> agent -> ... --(final answer)--> END
+START -> supervisor -> product | order | returns --(asked for tools?)--> tools -> same specialist -> ...
+                                                 --(final answer)------> END
 ```
+
+| Agent | Answers | Tools |
+|---|---|---|
+| `product` | finding products, prices, stock, payment, how to order, anything else | `search_products`, `search_policies` |
+| `order` | order status, tracking, delivery, changing or cancelling | `get_order`, `list_my_orders`, `search_policies` |
+| `returns` | returns, refunds, faulty items, warranty | `get_order`, `list_my_orders`, `search_policies` |
+
+- A specialist is only a prompt plus a list of tools (`specialists.py`). The `tools` node refuses any tool that isn't on
+  its list.
+- The supervisor runs once per customer message, so a customer can change topic. All specialists share one conversation.
+- Its decision is saved in the graph state, not as a message. It costs one extra model call, counted in `usage`.
+- If its reply isn't one clear choice, whoever answered last continues (`product` in a new conversation).
+- `/chat` returns `agent`: which specialist answered.
 
 | | Hand-written (day 1) | LangGraph (day 3) |
 |---|---|---|
-| Loop | `while` loop in `BaseAgent` | `agent` and `tools` nodes plus one conditional edge |
+| Loop | `while` loop in `BaseAgent` | Specialist and `tools` nodes plus conditional edges |
 | Provider formats | Our `GeminiAgent` / `AnthropicAgent` | LangChain's `ChatGoogleGenerativeAI` / `ChatAnthropic` |
 | Tools | `execute_tool(name, input, customer_id)` | The same function, called from our `tools` node |
 | Conversation memory | A Python list in RAM | `PostgresSaver`: the state is saved after every step, keyed by `thread_id` (the conversation id) |

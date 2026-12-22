@@ -51,7 +51,8 @@ def test_new_conversation_returns_id_reply_and_tool_calls(client, use):
     assert body["conversation_id"]
     assert body["reply"] == "It shipped."
     assert body["tool_calls"] == [{"name": "get_order", "input": {"order_id": 1042}}]
-    assert body["usage"] == {"api_calls": 2, "input_tokens": 20, "output_tokens": 10}
+    assert body["agent"] == "order"  # the fake supervisor's default
+    assert body["usage"] == {"api_calls": 3, "input_tokens": 23, "output_tokens": 11}  # supervisor included
 
 
 def test_follow_up_continues_the_same_conversation(client, use):

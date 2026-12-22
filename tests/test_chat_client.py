@@ -33,7 +33,7 @@ def test_new_conversation_then_follow_up(api):
     assert first.conversation_id
     assert first.reply == "reply 1"
     assert first.tool_calls == [{"name": "get_order", "input": {"order_id": 1042}}]
-    assert first.input_tokens == 20 and first.output_tokens == 10
+    assert first.input_tokens == 23 and first.output_tokens == 11  # supervisor included
 
     second = send_message(api, customer_id=1, message="And the price?", conversation_id=first.conversation_id)
     assert second.conversation_id == first.conversation_id

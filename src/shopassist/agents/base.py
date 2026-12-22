@@ -103,6 +103,7 @@ class AgentResult:
     text: str
     usage: Usage
     tool_calls: list[ToolCall] = field(default_factory=list)
+    agent: str | None = None  # which specialist answered (graph.py only; the day 1 loop has just one agent)
 
 
 # Optional callback so the CLI (and later the API) can show tool calls live.
