@@ -1,14 +1,37 @@
-"""A fake chat model for tests: it replies from a script instead of calling Gemini or Claude."""
+"""Shared test helpers: a fake chat model that replies from a script instead of calling Gemini or Claude, and an
+order with dates relative to today."""
 
 import re
 from collections.abc import Iterator
+from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
+from shopassist.db import get_session
+from shopassist.models import Order
 from shopassist.specialists import SUPERVISOR_PROMPT
+
+ORDER_ID = 9001  # far from the seeded order numbers
+
+
+def make_order(status="delivered", delivered_days_ago: int | None = 5, customer_id=1) -> None:
+    now = datetime.now()
+    delivered = None if delivered_days_ago is None else now - timedelta(days=delivered_days_ago)
+    with get_session() as s:
+        s.add(
+            Order(
+                id=ORDER_ID,
+                customer_id=customer_id,
+                status=status,
+                total=Decimal("109.00"),
+                created_at=(delivered or now) - timedelta(days=4),
+                delivered_at=delivered,
+            )
+        )
 
 
 def answer(text: str, input_tokens: int = 10, output_tokens: int = 5) -> AIMessage:

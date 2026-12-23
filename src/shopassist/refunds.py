@@ -7,8 +7,9 @@ or rejects it, and also judges what code can't see (is the item undamaged? is it
 
 import logging
 from datetime import date
+from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,13 +26,24 @@ class RefundNotAllowed(Exception):
     """A refund rule said no. The message is safe to show to the model and the customer."""
 
 
+class RefundAlreadyDecided(Exception):
+    """Someone already approved or rejected this request. The first decision stands."""
+
+
 def request_refund(order_id: int, customer_id: int, reason: str, conversation_id: str) -> Refund:
     """Check the rules and save a pending request. Raises RefundNotAllowed if a rule says no.
 
     customer_id and conversation_id come from our session, never from the model.
+
+    Safe to repeat: if this conversation already has a pending request for the order, that one is returned.
+    It happens when the process dies after saving the request but before the graph saved its pause.
     """
     try:
         with get_session() as s:
+            same = select(Refund).where(Refund.order_id == order_id, Refund.conversation_id == conversation_id)
+            if existing := s.scalar(same.where(Refund.status == "pending")):
+                log.info("Refund %s for order %s was already requested here, using it", existing.id, order_id)
+                return existing
             order = _check_rules(s, order_id, customer_id)
             refund = Refund(
                 order_id=order.id,
@@ -56,6 +68,33 @@ def request_refund(order_id: int, customer_id: int, reason: str, conversation_id
     return refund
 
 
+def decide_refund(refund_id: int, approved: bool) -> Refund:
+    """Save a person's decision. Raises LookupError or RefundAlreadyDecided."""
+    with get_session() as s:
+        # "Only if still pending" is part of the UPDATE, so of two people deciding at once, one wins.
+        decided = s.scalar(
+            update(Refund)
+            .where(Refund.id == refund_id, Refund.status == "pending")
+            .values(status="approved" if approved else "rejected", decided_at=func.now())
+            .returning(Refund)
+        )
+        if decided is None:
+            current = s.get(Refund, refund_id)
+            if current is None:
+                raise LookupError(f"No refund request {refund_id}.")
+            raise RefundAlreadyDecided(f"Refund request {refund_id} was already {current.status}.")
+    log.info("Refund %s for order %s: %s", decided.id, decided.order_id, decided.status)
+    return decided
+
+
+def refund_status(refund_id: int) -> Literal["pending", "approved", "rejected"]:
+    with get_session() as s:
+        status = s.scalar(select(Refund.status).where(Refund.id == refund_id))
+    if status is None:
+        raise LookupError(f"No refund request {refund_id}.")
+    return status
+
+
 def _check_rules(s: Session, order_id: int, customer_id: int) -> Order:
     # Scoping to customer_id is the authorization check (same as get_order in tools.py).
     order = s.scalar(select(Order).where(Order.id == order_id, Order.customer_id == customer_id))
@@ -63,8 +102,8 @@ def _check_rules(s: Session, order_id: int, customer_id: int) -> Order:
         # Same message for "doesn't exist" and "someone else's", so we don't leak which numbers are real.
         raise RefundNotAllowed(f"No order #{order_id} found on this account.")
 
-    if s.scalar(select(Refund.id).where(Refund.order_id == order_id)) is not None:
-        raise _already_requested(order_id)
+    if status := s.scalar(select(Refund.status).where(Refund.order_id == order_id)):
+        raise _already_requested(order_id, status)
 
     if order.status != "delivered" or order.delivered_at is None:
         raise RefundNotAllowed(
@@ -80,5 +119,5 @@ def _check_rules(s: Session, order_id: int, customer_id: int) -> Order:
     return order
 
 
-def _already_requested(order_id: int) -> RefundNotAllowed:
-    return RefundNotAllowed(f"Order #{order_id} already has a refund request.")
+def _already_requested(order_id: int, status: str = "pending") -> RefundNotAllowed:
+    return RefundNotAllowed(f"Order #{order_id} already has a refund request (status: {status}).")

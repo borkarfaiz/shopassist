@@ -113,7 +113,7 @@ START -> supervisor -> product | order | returns --(asked for tools?)--> tools -
 |---|---|---|
 | `product` | finding products, prices, stock, payment, how to order, anything else | `search_products`, `search_policies` |
 | `order` | order status, tracking, delivery, changing or cancelling | `get_order`, `list_my_orders`, `search_policies` |
-| `returns` | returns, refunds, faulty items, warranty | `get_order`, `list_my_orders`, `search_policies` |
+| `returns` | returns, refunds, faulty items, warranty | `get_order`, `list_my_orders`, `search_policies`, `request_refund` |
 
 - A specialist is only a prompt plus a list of tools (`specialists.py`). The `tools` node refuses any tool that isn't on
   its list.
@@ -135,6 +135,18 @@ START -> supervisor -> product | order | returns --(asked for tools?)--> tools -
 - `PostgresSaver.setup()` creates its own `checkpoint*` tables. Alembic is told to ignore them (`alembic/env.py`).
 - The API and CLI use the graph. The hand-written `agents/` package stays as a reference.
 - Continue a saved conversation in the CLI: `uv run python -m shopassist.cli --customer 1 --conversation <id>`.
+
+## Refunds that wait for a person (day 4)
+
+```
+returns -> tools (checks the rules, saves the request) -> approval (interrupt: pauses) ... decision ... -> returns
+```
+
+- `refunds.py` checks the rules in code: the customer's own order, delivered, within 45 days, one request per order.
+- `approval` calls LangGraph's `interrupt()`. The paused state is in Postgres, so it survives a restart.
+- Until the decision the conversation takes no messages: the API answers 409. A new conversation works normally.
+- The decision is saved in `refunds` first (`decide_refund`), then `continue_after_decision` resumes the graph.
+- No real payment is made: "approved" is only a status.
 
 ## How the agent loop works (day 1)
 

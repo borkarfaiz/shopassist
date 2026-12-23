@@ -104,6 +104,7 @@ class AgentResult:
     usage: Usage
     tool_calls: list[ToolCall] = field(default_factory=list)
     agent: str | None = None  # which specialist answered (graph.py only; the day 1 loop has just one agent)
+    waiting_for_approval: bool = False  # graph.py only: paused until a person decides on a refund
 
 
 # Optional callback so the CLI (and later the API) can show tool calls live.

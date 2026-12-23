@@ -143,6 +143,7 @@ def test_stream_sends_the_id_then_the_text_then_the_same_body_as_chat(client, us
         "agent": "order",
         "reply": "It shipped\nyesterday.",
         "tool_calls": [{"name": "get_order", "input": {"order_id": 1042}}],
+        "waiting_for_approval": False,
         "usage": {"api_calls": 3, "input_tokens": 23, "output_tokens": 11},
     }
 

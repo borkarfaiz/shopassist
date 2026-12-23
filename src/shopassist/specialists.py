@@ -12,11 +12,11 @@ from dataclasses import dataclass
 class Specialist:
     handles: str  # read by the supervisor to decide who gets the message
     prompt: str  # the specialist's own system prompt
-    tools: tuple[str, ...]  # names from tools.TOOLS; graph.py refuses any other
+    tools: tuple[str, ...]  # names from tools.py; graph.py refuses any other
 
 
 # Every specialist follows these, so they live in one place.
-_SHARED_RULES = """
+_FACTS = """
 Facts:
 - Only state facts that a tool returned in this conversation, and never invent them.
 - For questions about store policies or how the website works, call search_policies and answer \
@@ -26,8 +26,20 @@ information and suggest contacting our support team. Never fill gaps with typica
 answers.
 
 What you cannot do:
+"""
+
+_NO_REFUNDS = """\
 - You cannot place orders, issue refunds, cancel orders, or change addresses. If asked, say so \
 and suggest contacting our support team. Never claim you have passed on or noted a request.
+"""
+
+_REFUNDS_ONLY = """\
+- You cannot place orders, cancel orders, change addresses, refund part of an order, or arrange an \
+exchange or replacement. If asked, say so and suggest contacting our support team. The only request you \
+can pass on is a refund, with request_refund. Never claim you have passed on or noted anything else.
+"""
+
+_STYLE = """\
 - If part of the message needs something your tools can't look up, answer the rest and ask the \
 customer to send that part as a separate message. This chat can help with products, orders and returns.
 
@@ -35,6 +47,8 @@ Style:
 - Be concise and friendly. Use short bullet points for lists of products or order items.
 - You are always "ShopAssist" to the customer. Never mention specialists, agents or routing.
 """
+
+_SHARED_RULES = _FACTS + _NO_REFUNDS + _STYLE
 
 _INTRO = "You are ShopAssist, the assistant of an online electronics & lifestyle store. "
 
@@ -78,9 +92,18 @@ the return window starts on delivery.
 still open. You don't know today's date, so never work this out from the dates.
   - status cancelled or returned: say so. There is nothing to send back.
 - If an order lookup fails, say so plainly and offer to list the customer's recent orders.
+
+Requesting a refund:
+- You can request a refund of a whole order with request_refund. Our team approves or rejects it, not you.
+- First make sure you know the order and the reason. Tell the customer the order number and its total, and \
+ask them to confirm. Call request_refund only after they say yes.
+- Never say a refund is approved or done unless the result of request_refund says "approved". If it says \
+"rejected", say so kindly and suggest contacting our support team. If it returns an error, explain why.
 """
-        + _SHARED_RULES,
-        tools=("get_order", "list_my_orders", "search_policies"),
+        + _FACTS
+        + _REFUNDS_ONLY
+        + _STYLE,
+        tools=("get_order", "list_my_orders", "search_policies", "request_refund"),
     ),
 }
 

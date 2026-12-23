@@ -5,20 +5,24 @@ A supervisor picks who answers, then that specialist runs the same loop as agent
     START -> supervisor -> product | order | returns --(asked for tools?)--> tools -> same specialist -> ...
                                                      --(final answer)------> END
 
+    tools --(refund requested?)--> approval (pauses until a person decides) --> same specialist
+
 - supervisor: one small model call per customer message; only decides who answers
 - product, order, returns: call the model with their own prompt and tools (specialists.py) + the conversation
 - tools: runs the tools the specialist asked for (our own execute_tool, same as before)
+- approval: interrupt() stops the graph here. The state stays in Postgres, so it can wait for days
 
 What LangGraph adds over our loop: the state is saved by a "checkpointer" after every step,
 keyed by thread_id (our conversation id). With PostgresSaver, a conversation survives an API
-restart and is shared by several API processes. Later (day 4) the same saved state lets the
-graph pause for a human to approve a refund and continue afterwards.
+restart and is shared by several API processes. The same saved state lets the graph pause for a
+person to approve a refund and continue afterwards, even in another process.
 """
 
 import json
 import logging
 import time
 from collections.abc import Callable
+from typing import TypedDict
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
@@ -30,11 +34,12 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import Command, interrupt
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -49,14 +54,17 @@ from shopassist.agents.base import (
 )
 from shopassist.config import get_settings
 from shopassist.locks import conversation_lock
+from shopassist.refunds import refund_status
 from shopassist.specialists import DEFAULT_SPECIALIST, SPECIALISTS, SUPERVISOR_PROMPT, parse_route
-from shopassist.tools import TOOLS, execute_tool
+from shopassist.tools import REFUND_TOOL, TOOLS, execute_refund_request, execute_tool
 
 __all__ = [
     "MAX_TURNS",
     "ConversationBusy",
     "ConversationNotFound",
+    "NotWaitingForDecision",
     "ShopAssistant",
+    "WaitingForApproval",
     "build_chat_model",
     "postgres_checkpointer",
 ]
@@ -64,6 +72,16 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 GIVE_UP = "Sorry, I couldn't finish that request. Let me hand you to a human agent."
+WAITING = (
+    "Your refund request for order #{order_id} ({amount}) is with our team for approval. This chat is paused until "
+    "they decide. For anything else, please start a new conversation."
+)
+# Used only if the model can't write the answer after a decision (e.g. a rate limit).
+DECIDED = {
+    "approved": "Our team approved the refund for order #{order_id} ({amount}).",
+    "rejected": "Our team did not approve the refund for order #{order_id}. "
+    "Please contact our support team if you have questions.",
+}
 ROUTING_CONTEXT = 6  # how many recent messages the supervisor reads: enough for "and the blue one?"
 
 
@@ -75,6 +93,23 @@ class ConversationBusy(AgentError):
     """The previous message in this conversation is still being answered, maybe by another process."""
 
 
+class WaitingForApproval(AgentError):
+    """The conversation is paused on a refund, so it takes no messages until a person has decided."""
+
+
+class NotWaitingForDecision(Exception):
+    """Nothing to continue: the conversation isn't paused, or its refund hasn't been decided yet."""
+
+
+class PendingRefund(TypedDict):
+    """The refund a conversation is paused on. Plain values, because the checkpointer saves it as JSON."""
+
+    refund_id: int
+    order_id: int
+    amount: str
+    tool_call_id: str  # the model's request_refund call, which gets its result only after the decision
+
+
 class ShopState(MessagesState):
     """What the checkpointer saves per conversation. All specialists share the same messages.
 
@@ -84,6 +119,7 @@ class ShopState(MessagesState):
     customer_id: int
     specialist: str  # who answers the current message; set by the supervisor
     routing_usage: dict | None  # tokens of the supervisor's latest call, which isn't in the messages
+    refund: PendingRefund | None  # set while the conversation is paused, None otherwise
 
 
 # ---------------------------------------------------------------- the model
@@ -172,7 +208,7 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
     def specialist_node(name: str):
         """The day 3a agent node, with this specialist's prompt and tools."""
         specialist = SPECIALISTS[name]
-        model_with_tools = model.bind_tools([t for t in TOOLS if t["name"] in specialist.tools])
+        model_with_tools = model.bind_tools([t for t in [*TOOLS, REFUND_TOOL] if t["name"] in specialist.tools])
 
         def node(state: ShopState) -> dict:
             messages = state["messages"]
@@ -188,12 +224,29 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
 
         return node
 
-    def tools(state: ShopState) -> dict:
+    def tools(state: ShopState, config: RunnableConfig) -> dict:
         allowed = SPECIALISTS[state["specialist"]].tools
         results = []
+        refund: PendingRefund | None = None
         for call in state["messages"][-1].tool_calls:
             started = time.perf_counter()
-            if call["name"] in allowed:
+            if call["name"] == REFUND_TOOL["name"] and call["name"] in allowed:
+                if refund:
+                    output, is_error = json.dumps({"error": "One refund at a time: ask again after this one."}), True
+                else:
+                    conversation_id = config["configurable"]["thread_id"]
+                    saved = execute_refund_request(call["args"], state["customer_id"], conversation_id)
+                    if not isinstance(saved, str):
+                        # No result yet: the approval node adds it once a person has decided.
+                        refund = PendingRefund(
+                            refund_id=saved.id,
+                            order_id=saved.order_id,
+                            amount=f"${saved.amount:,.2f}",
+                            tool_call_id=call["id"],
+                        )
+                        continue
+                    output, is_error = saved, True
+            elif call["name"] in allowed:
                 output, is_error = execute_tool(call["name"], call["args"], state["customer_id"])
             else:
                 # The shared history shows other specialists' tool calls, so a model may copy one it wasn't given.
@@ -216,7 +269,23 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
                     status="error" if is_error else "success",
                 )
             )
-        return {"messages": results}
+        return {"messages": results, "refund": refund}
+
+    def approval(state: ShopState) -> dict:
+        """Pause until a person has decided. Resuming runs this node again FROM THE TOP, and interrupt() then
+        returns the decision instead of pausing. So nothing before it may have side effects: the request was
+        already saved in the tools node."""
+        refund = state["refund"]
+        decision = interrupt(dict(refund))
+        result = ToolMessage(
+            content=json.dumps({"order_id": refund["order_id"], "amount": refund["amount"], "decision": decision}),
+            tool_call_id=refund["tool_call_id"],
+            name=REFUND_TOOL["name"],
+        )
+        return {"messages": [result], "refund": None}
+
+    def after_tools(state: ShopState) -> str:
+        return "approval" if state["refund"] else state["specialist"]
 
     def chosen_specialist(state: ShopState) -> str:
         return state["specialist"]
@@ -229,12 +298,14 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
     graph = StateGraph(ShopState)
     graph.add_node("supervisor", supervisor)
     graph.add_node("tools", tools)
+    graph.add_node("approval", approval)
     graph.add_edge(START, "supervisor")
     graph.add_conditional_edges("supervisor", chosen_specialist, names)
     for name in names:
         graph.add_node(name, specialist_node(name))
         graph.add_conditional_edges(name, next_step, ["tools", END])
-    graph.add_conditional_edges("tools", chosen_specialist, names)  # back to whoever asked for the tools
+    graph.add_conditional_edges("tools", after_tools, ["approval", *names])  # back to whoever asked for the tools
+    graph.add_conditional_edges("approval", chosen_specialist, names)
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -269,12 +340,53 @@ class ShopAssistant:
                 raise ConversationBusy("Still answering your previous message. Try again shortly.")
             return self._answer(conversation_id, customer_id, text, on_token)
 
+    def continue_after_decision(self, conversation_id: str) -> AgentResult:
+        """Wake up a conversation that waited for a refund decision, and let the specialist tell the customer.
+
+        The decision is read from the refunds table, so save it first (refunds.decide_refund). If this fails,
+        the conversation is still paused and it can be called again.
+        """
+        with conversation_lock(conversation_id) as locked:
+            if not locked:
+                raise ConversationBusy("This conversation is being answered right now. Try again shortly.")
+            return self._continue(conversation_id)
+
+    def _pending_refund(self, conversation_id: str) -> PendingRefund | None:
+        return self.graph.get_state(self._config(conversation_id)).values.get("refund")
+
+    def _continue(self, conversation_id: str) -> AgentResult:
+        refund = self._pending_refund(conversation_id)
+        if refund is None:
+            raise NotWaitingForDecision("This conversation isn't waiting for a refund decision.")
+        decision = refund_status(refund["refund_id"])
+        if decision == "pending":
+            raise NotWaitingForDecision(f"Refund request {refund['refund_id']} hasn't been decided yet.")
+
+        config = self._config(conversation_id)
+        before = len(self.graph.get_state(config).values["messages"])
+        log.info("Continuing conversation %s: refund %s was %s", conversation_id, refund["refund_id"], decision)
+        try:
+            state = self._run(Command(resume=decision), config, on_token=None)
+        except Exception as e:
+            if self._pending_refund(conversation_id):
+                raise  # never got past the pause: it can simply be continued again
+            # The decision is in the conversation, but the model couldn't put it into words. Dropping the turn
+            # (what a failed message does) would hide the outcome from the customer, so say it ourselves.
+            log.warning("No answer from the model after the decision (%s), using a fixed text", type(e).__name__)
+            text = DECIDED[decision].format(**refund)
+            specialist = self.graph.get_state(config).values["specialist"]
+            self.graph.update_state(config, {"messages": [AIMessage(content=text)]}, as_node=specialist)
+            state = self.graph.get_state(config).values
+        return self._result(state, before, routing_usage=None)
+
     def _answer(
         self, conversation_id: str, customer_id: int, text: str, on_token: Callable[[str], None] | None
     ) -> AgentResult:
         owner = self.owner(conversation_id)
         if owner is not None and owner != customer_id:
             raise ConversationNotFound(conversation_id)
+        if refund := self._pending_refund(conversation_id):
+            raise WaitingForApproval(WAITING.format(**refund))
         if owner is not None:
             # A process that crashed mid-answer couldn't clean up. We hold the lock, so nobody is using that turn.
             self._drop_unfinished_turn(conversation_id)
@@ -286,16 +398,22 @@ class ShopAssistant:
         try:
             state = self._run({"messages": [HumanMessage(text)], "customer_id": customer_id}, config, on_token)
         except Exception:
-            self._drop_unfinished_turn(conversation_id)
+            # Once the refund request is saved, the turn is paused rather than failed: keep it.
+            if not self._pending_refund(conversation_id):
+                self._drop_unfinished_turn(conversation_id)
             raise
+        return self._result(state, before, state["routing_usage"])
 
+    def _result(self, state: dict, before: int, routing_usage: dict | None) -> AgentResult:
+        """Everything that happened since message number `before`: the answer, or that we're waiting for approval."""
         new = state["messages"][before:]
         replies = [m for m in new if isinstance(m, AIMessage)]
-        # The supervisor's call, plus the specialist's (GIVE_UP is our own text, not a call).
-        usage = Usage(api_calls=1 + sum(m.usage_metadata is not None for m in replies))
-        for tokens in [state["routing_usage"], *(m.usage_metadata for m in replies)]:
-            usage.input_tokens += (tokens or {}).get("input_tokens", 0)
-            usage.output_tokens += (tokens or {}).get("output_tokens", 0)
+        # The supervisor's call, plus the specialist's. Our own texts (GIVE_UP, DECIDED) have no usage: not a call.
+        calls_made = [u for u in [routing_usage, *(m.usage_metadata for m in replies)] if u is not None]
+        usage = Usage(api_calls=len(calls_made))
+        for tokens in calls_made:
+            usage.input_tokens += tokens.get("input_tokens", 0)
+            usage.output_tokens += tokens.get("output_tokens", 0)
         calls = [ToolCall(c["id"], c["name"], c["args"]) for m in replies for c in m.tool_calls]
         log.info(
             "Answered by %s with %d model call(s), %d tool call(s), %d in / %d out tokens in total",
@@ -305,12 +423,17 @@ class ShopAssistant:
             usage.input_tokens,
             usage.output_tokens,
         )
-        text = _text(replies[-1])
+        refund = state.get("refund")
+        if refund:
+            log.info("Paused: refund %s waits for approval", refund["refund_id"])
+        # The waiting text isn't saved as a message: the history still has a tool call without its result, and the
+        # result must come next.
+        text = WAITING.format(**refund) if refund else _text(replies[-1])
         log.debug("Reply: %r", text)  # DEBUG only, like the customer's message: may hold customer details
-        return AgentResult(text, usage, calls, agent=state["specialist"])
+        return AgentResult(text, usage, calls, agent=state["specialist"], waiting_for_approval=bool(refund))
 
-    def _run(self, new_input: dict, config: dict, on_token: Callable[[str], None] | None) -> dict:
-        """Run the graph to the end and return its final state, passing on the text as it is written."""
+    def _run(self, new_input: dict | Command, config: dict, on_token: Callable[[str], None] | None) -> dict:
+        """Run the graph until it ends or pauses, and return its state, passing on the text as it is written."""
         state: dict = {}
         speaking = None  # id of the message whose text was passed on last
         received = sent = 0
@@ -335,6 +458,8 @@ class ShopAssistant:
                     on_token("\n\n")  # e.g. "Let me look that up." before a tool call, then the answer
                 speaking = message.id
                 on_token(piece)
+        if on_token and state.get("refund"):
+            on_token(("\n\n" if speaking else "") + WAITING.format(**state["refund"]))
         if on_token:
             log.info("Stream ended: %d item(s) from the graph, %d piece(s) of text sent on", received, sent)
         return state

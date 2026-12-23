@@ -5,46 +5,29 @@ because the seeded orders have fixed dates and slowly leave the return window.
 import re
 import threading
 import time
-from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select, text
 
 from shopassist.db import get_session
-from shopassist.models import Order, Refund
+from shopassist.models import Refund
 from shopassist.policies import load_chunks
-from shopassist.refunds import RETURN_WINDOW_DAYS, RefundNotAllowed, request_refund
-from shopassist.seed import seed
+from shopassist.refunds import (
+    RETURN_WINDOW_DAYS,
+    RefundAlreadyDecided,
+    RefundNotAllowed,
+    decide_refund,
+    refund_status,
+    request_refund,
+)
+from tests.fakes import ORDER_ID, make_order
 
-ORDER_ID = 9001  # far from the seeded order numbers
-
-
-@pytest.fixture(autouse=True)
-def clean_db():
-    seed()  # also empties refunds, through the foreign key to orders
-    yield
-    seed()
-
-
-def make_order(status="delivered", delivered_days_ago: int | None = 5, customer_id=1) -> None:
-    now = datetime.now()
-    delivered = None if delivered_days_ago is None else now - timedelta(days=delivered_days_ago)
-    with get_session() as s:
-        s.add(
-            Order(
-                id=ORDER_ID,
-                customer_id=customer_id,
-                status=status,
-                total=Decimal("109.00"),
-                created_at=(delivered or now) - timedelta(days=4),
-                delivered_at=delivered,
-            )
-        )
+pytestmark = pytest.mark.usefixtures("clean_db")
 
 
-def ask(order_id=ORDER_ID, customer_id=1) -> Refund:
-    return request_refund(order_id, customer_id, reason="Too small", conversation_id="conv-1")
+def ask(order_id=ORDER_ID, customer_id=1, conversation_id="conv-1") -> Refund:
+    return request_refund(order_id, customer_id, reason="Too small", conversation_id=conversation_id)
 
 
 def saved_refunds() -> list[Refund]:
@@ -111,9 +94,39 @@ def test_one_request_per_order_whatever_was_decided(status):
     ask()
     with get_session() as s:
         s.scalar(select(Refund)).status = status
-    with pytest.raises(RefundNotAllowed, match="already has a refund request"):
-        ask()
+    with pytest.raises(RefundNotAllowed, match=f"already has a refund request .*{status}"):
+        ask(conversation_id="conv-2")
     assert len(saved_refunds()) == 1
+
+
+def test_repeating_the_request_in_the_same_conversation_returns_the_pending_one():
+    make_order()
+    assert ask().id == ask().id
+    assert len(saved_refunds()) == 1
+
+
+def test_a_decided_request_is_not_reused_in_the_same_conversation():
+    make_order()
+    decide_refund(ask().id, approved=False)
+    with pytest.raises(RefundNotAllowed, match="status: rejected"):
+        ask()
+
+
+@pytest.mark.parametrize(("approved", "status"), [(True, "approved"), (False, "rejected")])
+def test_the_first_decision_stands(approved, status):
+    make_order()
+    refund = ask()
+    decided = decide_refund(refund.id, approved)
+    assert decided.status == status and decided.decided_at is not None
+
+    with pytest.raises(RefundAlreadyDecided, match=status):
+        decide_refund(refund.id, not approved)
+    assert refund_status(refund.id) == status
+
+
+def test_deciding_on_a_missing_request():
+    with pytest.raises(LookupError):
+        decide_refund(12345, approved=True)
 
 
 def test_two_requests_at_once_save_only_one():

@@ -10,7 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from shopassist.agents import AgentError
 from shopassist.graph import ShopAssistant
 from shopassist.specialists import SPECIALISTS, parse_route
-from shopassist.tools import TOOLS
+from shopassist.tools import REFUND_TOOL, TOOLS
 from tests.fakes import ScriptedModel, answer, tool_call
 
 
@@ -28,7 +28,7 @@ def new_id() -> str:
     [
         ("product", {"search_products", "search_policies"}),
         ("order", {"get_order", "list_my_orders", "search_policies"}),
-        ("returns", {"get_order", "list_my_orders", "search_policies"}),
+        ("returns", {"get_order", "list_my_orders", "search_policies", "request_refund"}),
     ],
 )
 def test_the_chosen_specialist_answers_with_its_own_prompt_and_tools(name, tools):
@@ -42,7 +42,7 @@ def test_the_chosen_specialist_answers_with_its_own_prompt_and_tools(name, tools
 
 def test_every_tool_belongs_to_a_specialist():
     used = {tool for s in SPECIALISTS.values() for tool in s.tools}
-    assert used == {t["name"] for t in TOOLS}
+    assert used == {t["name"] for t in [*TOOLS, REFUND_TOOL]}
 
 
 def test_after_a_tool_the_same_specialist_continues():

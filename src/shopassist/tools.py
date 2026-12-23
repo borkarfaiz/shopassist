@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session, selectinload
 from shopassist import embeddings, policies
 from shopassist.config import get_settings
 from shopassist.db import get_session
-from shopassist.models import Order, OrderItem, PolicyChunk, Product, ProductEmbedding
+from shopassist.models import Order, OrderItem, PolicyChunk, Product, ProductEmbedding, Refund
+from shopassist.refunds import RefundNotAllowed, request_refund
 
 # Cosine distance runs from 0 (same meaning) to 2 (opposite). Products further than this from the
 # question are left out, because vector search always finds a "nearest" product, relevant or not.
@@ -112,6 +113,28 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+# Kept out of TOOLS: after this one the agent must stop and wait for a person. Only the graph can do that,
+# so the hand-written day 1 agents, which offer all of TOOLS, don't get it.
+REFUND_TOOL: dict[str, Any] = {
+    "name": "request_refund",
+    "description": (
+        "Request a refund for one of the CURRENT customer's orders. Always the whole order, never part of it. "
+        "Our team must approve it, and the result tells you what they decided. Call this only after the "
+        "customer has clearly confirmed that they want this order refunded. Request one order at a time."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "order_id": {"type": "integer", "description": "e.g. 1042"},
+            "reason": {
+                "type": "string",
+                "description": "Why the customer wants a refund, as close to their own words as possible",
+            },
+        },
+        "required": ["order_id", "reason"],
+    },
+}
+
 
 # ---------------------------------------------------------------- 2. input validation
 class SearchProductsInput(BaseModel):
@@ -132,6 +155,11 @@ class GetOrderInput(BaseModel):
 
 class ListMyOrdersInput(BaseModel):
     limit: int = Field(default=5, ge=1, le=20)
+
+
+class RequestRefundInput(BaseModel):
+    order_id: int = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 # ---------------------------------------------------------------- 3. implementations
@@ -351,10 +379,31 @@ def execute_tool(name: str, tool_input: dict, customer_id: int) -> tuple[str, bo
     try:
         args = input_model.model_validate(tool_input)
     except ValidationError as e:
-        return json.dumps({"error": "Invalid input", "details": e.errors(include_url=False)}, default=str), True
+        return _invalid_input(e), True
     try:
         return json.dumps(fn(args, customer_id)), False
     except LookupError as e:
         return json.dumps({"error": str(e)}), True
     except Exception as e:  # unexpected: don't leak internals to the model
         return json.dumps({"error": f"Internal error in {name}: {type(e).__name__}"}), True
+
+
+def execute_refund_request(tool_input: dict, customer_id: int, conversation_id: str) -> Refund | str:
+    """Run request_refund. Returns the saved request, or the error for the model as JSON. Never raises.
+
+    Apart from execute_tool, because success isn't a result yet: the graph waits for the decision first.
+    """
+    try:
+        args = RequestRefundInput.model_validate(tool_input)
+        return request_refund(args.order_id, customer_id, args.reason, conversation_id)
+    except ValidationError as e:
+        return _invalid_input(e)
+    except RefundNotAllowed as e:
+        return json.dumps({"error": str(e)})
+    except Exception as e:  # unexpected: don't leak internals to the model
+        log.error("request_refund failed", exc_info=e)
+        return json.dumps({"error": f"Internal error in request_refund: {type(e).__name__}"})
+
+
+def _invalid_input(e: ValidationError) -> str:
+    return json.dumps({"error": "Invalid input", "details": e.errors(include_url=False)}, default=str)

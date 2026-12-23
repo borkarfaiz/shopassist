@@ -3,6 +3,7 @@
 import pytest
 
 from shopassist import embeddings
+from shopassist.seed import seed
 
 
 @pytest.fixture(autouse=True)
@@ -16,3 +17,11 @@ def no_real_embedding_calls(monkeypatch):
         raise embeddings.EmbeddingError("Embedding API calls are disabled in tests")
 
     monkeypatch.setattr(embeddings, "_embed", offline)
+
+
+@pytest.fixture
+def clean_db():
+    """The seeded data, for tests that add orders or refunds."""
+    seed()  # also empties refunds, through the foreign key to orders
+    yield
+    seed()

@@ -23,6 +23,7 @@ from shopassist.graph import (
     ConversationBusy,
     ConversationNotFound,
     ShopAssistant,
+    WaitingForApproval,
     build_chat_model,
     postgres_checkpointer,
 )
@@ -57,6 +58,7 @@ class ChatResponse(BaseModel):
     conversation_id: str
     agent: str = Field(description="Which specialist answered: product, order or returns")
     reply: str
+    waiting_for_approval: bool = Field(description="Paused until our team decides on a refund. Takes no messages")
     tool_calls: list[ToolCallOut]
     usage: UsageOut
 
@@ -101,7 +103,7 @@ def _http_error(e: Exception) -> HTTPException:
     """What the client is told when answering fails."""
     if isinstance(e, ConversationNotFound):
         return HTTPException(status_code=404, detail="Conversation not found")
-    if isinstance(e, ConversationBusy):
+    if isinstance(e, ConversationBusy | WaitingForApproval):
         return HTTPException(status_code=409, detail=str(e))
     if isinstance(e, AgentConfigError):
         log.error("Agent is misconfigured: %s", e)
@@ -124,6 +126,7 @@ def _chat_response(request: ChatRequest, customer_id: int, conversation_id: str,
         conversation_id=conversation_id,
         agent=result.agent,
         reply=result.text,
+        waiting_for_approval=result.waiting_for_approval,
         tool_calls=[ToolCallOut(name=c.name, input=c.input) for c in result.tool_calls],
         usage=UsageOut(
             api_calls=result.usage.api_calls,
