@@ -23,7 +23,7 @@ Try: *"Where is my order #1042?"*, *"Show me wireless headphones under $150"* or
 
 | Goal | Commands |
 |---|---|
-| Reset demo products, customers and orders | `uv run python -m shopassist.seed` (vectors are kept: they live in separate tables) |
+| Reset demo products, customers and orders (also deletes refund requests) | `uv run python -m shopassist.seed` (vectors are kept: they live in separate tables) |
 | Rebuild all vectors from scratch | `docker compose exec db psql -U shopassist -d shopassist -c "TRUNCATE product_embeddings, policy_chunks"`, then `embed_products` and `embed_policies` |
 | Start completely fresh | `docker compose down -v` (deletes the database volume), then every Quickstart step from `docker compose up -d` |
 

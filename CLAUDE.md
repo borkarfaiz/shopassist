@@ -23,6 +23,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/tools.py` – tool JSON schemas + implementations + `execute_tool` dispatcher
 - `src/shopassist/graph.py` – the LangGraph agents (supervisor, one node per specialist, tools) and the Postgres checkpointer; used by the API and CLI
 - `src/shopassist/specialists.py` – the product, order and returns agents (prompt + allowed tools) and the supervisor's prompt
+- `src/shopassist/refunds.py` – refund rules in code (owner, delivered, 45 days, one request per order); not connected to the agent yet
 - `src/shopassist/locks.py` – one message at a time per conversation, across processes (Postgres advisory lock)
 - `src/shopassist/agents/base.py` – `BaseAgent`: the hand-written agent loop (day 1 reference); `SYSTEM_PROMPT`, `MAX_TURNS` and the error types live here
 - `src/shopassist/agents/anthropic_agent.py`, `gemini_agent.py` – translate to each provider's API; no loop logic here

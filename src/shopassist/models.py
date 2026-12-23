@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import ForeignKey, Index, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 EMBEDDING_DIM = 768  # Gemini can return 3072, 1536 or 768 numbers; 768 is smaller and still accurate
@@ -63,6 +63,31 @@ class OrderItem(Base):
 
     order: Mapped[Order] = relationship(back_populates="items")
     product: Mapped[Product] = relationship()
+
+
+class Refund(Base):
+    """A customer's request to refund a whole order. A person approves or rejects it.
+
+    No real payment is made: "approved" is only a status.
+    """
+
+    __tablename__ = "refunds"
+    __table_args__ = (
+        # At most one request per order, enforced by Postgres even if two requests arrive at once.
+        # Named, because refunds.py recognises the error by this name.
+        UniqueConstraint("order_id", name="uq_refunds_order_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))  # copied from the order, never from the model
+    reason: Mapped[str] = mapped_column(Text)  # in the customer's words, for the person deciding
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | approved | rejected
+    conversation_id: Mapped[str] = mapped_column(String(64))  # the paused conversation to continue once decided
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    decided_at: Mapped[datetime | None]
+
+    order: Mapped[Order] = relationship()
 
 
 class ProductEmbedding(Base):
