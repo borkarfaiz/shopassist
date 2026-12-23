@@ -4,15 +4,20 @@ Run:  uv run uvicorn shopassist.api:app --reload
 Docs: http://127.0.0.1:8000/docs
 """
 
+import json
 import logging
+import queue
+import threading
 import uuid
+from collections.abc import Iterator
 from functools import lru_cache
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from shopassist.agents import AgentConfigError, AgentError
+from shopassist.agents import AgentConfigError, AgentError, AgentResult
 from shopassist.db import get_session
 from shopassist.graph import (
     ConversationBusy,
@@ -81,35 +86,34 @@ def current_customer_id(x_customer_id: Annotated[int, Header(description="DEV ON
     return x_customer_id
 
 
-# ---------------------------------------------------------------- endpoints
-# Plain `def`, not `async def`: the agent and the database calls block, so FastAPI runs each
-# request in a worker thread and other requests keep being served meanwhile.
-@app.post("/chat", response_model=ChatResponse)
-def chat(
-    request: ChatRequest,
-    customer_id: Annotated[int, Depends(current_customer_id)],
-    assistant: Annotated[ShopAssistant, Depends(get_assistant)],
-) -> ChatResponse:
-    conversation_id = request.conversation_id
-    if conversation_id is None:
-        conversation_id = uuid.uuid4().hex
-    elif assistant.owner(conversation_id) != customer_id:
+# ---------------------------------------------------------------- shared by /chat and /chat/stream
+def _conversation_id(request: ChatRequest, customer_id: int, assistant: ShopAssistant) -> str:
+    """The conversation to use: a new id, or the one in the request if it belongs to this customer."""
+    if request.conversation_id is None:
+        return uuid.uuid4().hex
+    if assistant.owner(request.conversation_id) != customer_id:
         # Same answer whether it doesn't exist or belongs to someone else.
         raise HTTPException(status_code=404, detail="Conversation not found")
+    return request.conversation_id
 
-    try:
-        result = assistant.chat(conversation_id, customer_id, request.message)
-    except ConversationNotFound:
-        raise HTTPException(status_code=404, detail="Conversation not found") from None
-    except ConversationBusy as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
-    except AgentConfigError as e:
+
+def _http_error(e: Exception) -> HTTPException:
+    """What the client is told when answering fails."""
+    if isinstance(e, ConversationNotFound):
+        return HTTPException(status_code=404, detail="Conversation not found")
+    if isinstance(e, ConversationBusy):
+        return HTTPException(status_code=409, detail=str(e))
+    if isinstance(e, AgentConfigError):
         log.error("Agent is misconfigured: %s", e)
-        raise HTTPException(status_code=500, detail="The assistant is not configured correctly") from None
-    except AgentError as e:
+        return HTTPException(status_code=500, detail="The assistant is not configured correctly")
+    if isinstance(e, AgentError):
         # The assistant already dropped the failed turn, so the client can simply retry.
-        raise HTTPException(status_code=503, detail=str(e)) from None
+        return HTTPException(status_code=503, detail=str(e))
+    log.error("Unexpected error while answering", exc_info=e)
+    return HTTPException(status_code=500, detail="Something went wrong. Try again.")
 
+
+def _chat_response(request: ChatRequest, customer_id: int, conversation_id: str, result: AgentResult) -> ChatResponse:
     log.info(
         "Customer %s %s conversation %s",
         customer_id,
@@ -127,6 +131,78 @@ def chat(
             output_tokens=result.usage.output_tokens,
         ),
     )
+
+
+# ---------------------------------------------------------------- endpoints
+# Plain `def`, not `async def`: the agent and the database calls block, so FastAPI runs each
+# request in a worker thread and other requests keep being served meanwhile.
+@app.post("/chat", response_model=ChatResponse)
+def chat(
+    request: ChatRequest,
+    customer_id: Annotated[int, Depends(current_customer_id)],
+    assistant: Annotated[ShopAssistant, Depends(get_assistant)],
+) -> ChatResponse:
+    """The whole answer in one response."""
+    conversation_id = _conversation_id(request, customer_id, assistant)
+    try:
+        result = assistant.chat(conversation_id, customer_id, request.message)
+    except (ConversationNotFound, AgentError) as e:
+        raise _http_error(e) from None
+    return _chat_response(request, customer_id, conversation_id, result)
+
+
+@app.post("/chat/stream")
+def chat_stream(
+    request: ChatRequest,
+    customer_id: Annotated[int, Depends(current_customer_id)],
+    assistant: Annotated[ShopAssistant, Depends(get_assistant)],
+) -> StreamingResponse:
+    """The same answer as /chat, sent while it is being written, as server-sent events:
+
+    - `conversation` {conversation_id}: first, before the model is called, so a client that gives up waiting knows it
+    - `token` {text}: a piece of the answer, many times
+    - `done`: the same body as /chat, with the complete answer
+    - `error` {status, detail, conversation_lost}: instead of `done`. The HTTP status was already sent as 200 by then
+    """
+    conversation_id = _conversation_id(request, customer_id, assistant)  # a wrong id is still a normal 404
+    events: queue.SimpleQueue[tuple[str, dict]] = queue.SimpleQueue()
+
+    def send_token(text: str) -> None:
+        events.put(("token", {"text": text}))
+
+    def answer() -> None:
+        log.debug("Answer thread started")
+        try:
+            result = assistant.chat(conversation_id, customer_id, request.message, on_token=send_token)
+            body = _chat_response(request, customer_id, conversation_id, result).model_dump()
+        except Exception as e:
+            error = _http_error(e)
+            # If the first message fails, the assistant forgets the conversation, so the client must drop the id.
+            lost = request.conversation_id is None or error.status_code == 404
+            events.put(("error", {"status": error.status_code, "detail": error.detail, "conversation_lost": lost}))
+        else:
+            events.put(("done", body))
+        log.debug("Answer thread finished")
+
+    def stream() -> Iterator[str]:
+        yield _sse("conversation", {"conversation_id": conversation_id})
+        while True:
+            event, data = events.get()
+            yield _sse(event, data)
+            if event in ("done", "error"):
+                return
+
+    # The answer gets its own thread, and the response only reads from the queue. If the client disconnects,
+    # the response stops but the thread still finishes, so the answer is saved and the lock is released.
+    threading.Thread(target=answer, name=f"answer-{conversation_id}").start()
+    # no-cache and X-Accel-Buffering tell proxies such as nginx to pass each piece on immediately.
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
+
+
+def _sse(event: str, data: dict) -> str:
+    """One server-sent event. JSON keeps the data on one line, because a line break would end the field."""
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
 @app.get("/health")

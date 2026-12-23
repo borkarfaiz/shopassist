@@ -2,7 +2,7 @@
 
 An AI customer-support and shopping assistant for an online store, built with Gemini or Claude, PostgreSQL and LangGraph.
 
-> Status: **Day 3 (in progress)**: a LangGraph supervisor with product, order and returns agents, conversations saved in Postgres, served as a FastAPI `/chat` API with a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
+> Status: **Day 3**: a LangGraph supervisor with product, order and returns agents, conversations saved in Postgres, served as a FastAPI API that streams answers to a Streamlit chat page, plus product search by meaning and answers from policy documents (RAG with pgvector).
 
 ## Quickstart
 
@@ -43,10 +43,37 @@ conversation.
 - A conversation belongs to the customer who started it. Anyone else gets `404`.
 - A second message while the first is still being answered gets `409`. The lock is a Postgres advisory lock
   (`locks.py`), so it works across API processes and the CLI, and is released if a process crashes.
-- One model call may take `MODEL_TIMEOUT_SECONDS` (30). The chat page waits `PAGE_TIMEOUT_SECONDS` (120) for an answer;
-  the VS Code configuration raises that to an hour so you can pause at breakpoints.
+- One model call may take `MODEL_TIMEOUT_SECONDS` (30). The chat page gives up after `PAGE_TIMEOUT_SECONDS` (120) in which
+  nothing arrives; the VS Code configuration raises that to an hour so you can pause at breakpoints.
 - `X-Customer-Id` is a **development stand-in for login**: any client can set it. It will be replaced by a verified token.
 - Conversations are saved in Postgres (LangGraph checkpointer), so they survive an API restart.
+
+### Streaming
+
+`POST /chat/stream` takes the same request and sends the answer while the model writes it, as server-sent events:
+
+| Event | Data | When |
+|---|---|---|
+| `conversation` | `conversation_id` | First, before the model is called |
+| `token` | `text`: a piece of the answer | Many times |
+| `done` | The same body as `/chat`, with the complete answer | At the end |
+| `error` | `status`, `detail`, `conversation_lost` | Instead of `done` |
+
+- The id comes first, so a client that gives up waiting still knows which conversation to continue.
+- The answer runs in its own thread. If the client disconnects, it is still finished and saved.
+- Only the specialist's text is streamed, never the supervisor's choice or raw tool results.
+- A wrong customer or conversation id is still a normal `401` or `404`. Once events are flowing the HTTP status is already
+  `200`, so later failures arrive as an `error` event. `conversation_lost` means: start a new conversation.
+- To follow a message, watch both consoles: the page logs when the id, the first text and the end arrive, and the API logs
+  each step. `LOG_LEVEL=DEBUG` adds every piece of text on both sides, and what the graph sent or skipped.
+- Streaming doesn't make the answer finish sooner. Choosing the agent and running the tools come first, and only the last
+  model call writes text.
+
+To watch the events (`-N` stops curl from holding them back):
+
+```powershell
+curl.exe -N http://127.0.0.1:8000/chat/stream -H "X-Customer-Id: 1" -H "Content-Type: application/json" -d '{\"message\": \"Where is my order #1042?\"}'
+```
 
 ## The chat page
 
@@ -59,7 +86,7 @@ uv run streamlit run src/shopassist/ui.py
 It opens http://localhost:8501. Pick a customer in the sidebar (1 or 2; a dev stand-in for login), then chat. Under each
 answer, **Tools used** shows which tools the agent called, with what input, and how many tokens it took.
 
-The page is thin on purpose: it only calls `/chat` (through `chat_client.py`) and has no agent or database code, so it
+The page is thin on purpose: it only calls `/chat/stream` (through `chat_client.py`) and has no agent or database code, so it
 stays the same when the backend changes. In VS Code, the **API + chat page** launch configuration starts both in the
 debugger. Set `API_URL` in `.env` if the API runs somewhere other than http://127.0.0.1:8000.
 

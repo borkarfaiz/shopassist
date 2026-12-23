@@ -18,6 +18,7 @@ graph pause for a human to approve a refund and continue afterwards.
 import json
 import logging
 import time
+from collections.abc import Callable
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
@@ -254,17 +255,23 @@ class ShopAssistant:
     def forget(self, conversation_id: str) -> None:
         self.checkpointer.delete_thread(conversation_id)
 
-    def chat(self, conversation_id: str, customer_id: int, text: str) -> AgentResult:
+    def chat(
+        self, conversation_id: str, customer_id: int, text: str, on_token: Callable[[str], None] | None = None
+    ) -> AgentResult:
         """Answer one message. A new conversation_id starts a new conversation.
 
+        on_token, if given, gets the answer's text piece by piece while the model writes it. The complete
+        answer is always the return value.
         Two messages answered at once would mix up the saved history, so the second one is refused.
         """
         with conversation_lock(conversation_id) as locked:
             if not locked:
                 raise ConversationBusy("Still answering your previous message. Try again shortly.")
-            return self._answer(conversation_id, customer_id, text)
+            return self._answer(conversation_id, customer_id, text, on_token)
 
-    def _answer(self, conversation_id: str, customer_id: int, text: str) -> AgentResult:
+    def _answer(
+        self, conversation_id: str, customer_id: int, text: str, on_token: Callable[[str], None] | None
+    ) -> AgentResult:
         owner = self.owner(conversation_id)
         if owner is not None and owner != customer_id:
             raise ConversationNotFound(conversation_id)
@@ -277,7 +284,7 @@ class ShopAssistant:
         log.info("Customer %s sent a message (%d chars) to conversation %s", customer_id, len(text), conversation_id)
         log.debug("Message: %r", text)
         try:
-            state = self.graph.invoke({"messages": [HumanMessage(text)], "customer_id": customer_id}, config)
+            state = self._run({"messages": [HumanMessage(text)], "customer_id": customer_id}, config, on_token)
         except Exception:
             self._drop_unfinished_turn(conversation_id)
             raise
@@ -301,6 +308,36 @@ class ShopAssistant:
         text = _text(replies[-1])
         log.debug("Reply: %r", text)  # DEBUG only, like the customer's message: may hold customer details
         return AgentResult(text, usage, calls, agent=state["specialist"])
+
+    def _run(self, new_input: dict, config: dict, on_token: Callable[[str], None] | None) -> dict:
+        """Run the graph to the end and return its final state, passing on the text as it is written."""
+        state: dict = {}
+        speaking = None  # id of the message whose text was passed on last
+        received = sent = 0
+        # "values" is the whole state after each step. "messages" is every piece of text a model writes, and
+        # asking for it is also what makes LangChain call the model in streaming mode.
+        for mode, data in self.graph.stream(
+            new_input, config, stream_mode=["values", "messages"] if on_token else ["values"]
+        ):
+            received += 1
+            if mode == "values":
+                state = data
+                log.debug("Stream %d: state after a step, %d message(s) so far", received, len(data["messages"]))
+                continue
+            message, metadata = data
+            node, piece = metadata["langgraph_node"], _text(message)
+            # Customers only see the specialists: not the supervisor's "order", and not raw tool results.
+            send = node in SPECIALISTS and piece != ""
+            log.debug("Stream %d: %s from %s: %.60r", received, "SEND" if send else "skip", node, piece)
+            if send:
+                sent += 1
+                if speaking not in (None, message.id):
+                    on_token("\n\n")  # e.g. "Let me look that up." before a tool call, then the answer
+                speaking = message.id
+                on_token(piece)
+        if on_token:
+            log.info("Stream ended: %d item(s) from the graph, %d piece(s) of text sent on", received, sent)
+        return state
 
     def _drop_unfinished_turn(self, conversation_id: str) -> None:
         """After a failure (e.g. a rate limit), remove everything after the last answer so the customer can retry."""

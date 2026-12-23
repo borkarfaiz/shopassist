@@ -1,7 +1,7 @@
 """One place that decides where log lines go and how they look.
 
 Modules only *write* logs (`log = logging.getLogger(__name__)`, then `log.info(...)`).
-Each entry point (CLI, API, scripts) calls setup_logging() once to make them *visible*.
+Each entry point (CLI, API, chat page, scripts) calls setup_logging() once to make them *visible*.
 Without it, Python drops everything below WARNING, which is why INFO lines never showed up.
 """
 
@@ -15,7 +15,8 @@ def setup_logging() -> None:
     # Libraries (httpx, google-genai, ...) only show warnings and errors, to keep the output readable.
     logging.basicConfig(
         level=logging.WARNING,
-        format="%(asctime)s %(levelname)-7s %(name)s:%(lineno)d: %(message)s",
+        # Milliseconds, because the pieces of a streamed answer arrive within the same second.
+        format="%(asctime)s.%(msecs)03d %(levelname)-7s %(name)s:%(lineno)d: %(message)s",
         datefmt="%H:%M:%S",
     )
     # Our own code ("shopassist.*") logs at the level you choose with LOG_LEVEL.

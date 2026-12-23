@@ -1,4 +1,4 @@
-"""Chat page in the browser. A thin layer over the /chat API: no agent or database code here.
+"""Chat page in the browser. A thin layer over the /chat/stream API: no agent or database code here.
 
 Run (with the API running too):  uv run streamlit run src/shopassist/ui.py
 
@@ -6,10 +6,18 @@ Streamlit re-runs this whole script on every click or message. Anything that mus
 between runs (the chat so far, the conversation id) lives in st.session_state.
 """
 
+import logging
+from collections.abc import Iterator
+from itertools import chain
+
 import streamlit as st
 
-from shopassist.chat_client import ChatClientError, ChatReply, make_client, send_message
+from shopassist.chat_client import ChatClientError, ChatReply, make_client, stream_message
 from shopassist.config import get_settings
+from shopassist.logging_setup import setup_logging
+
+setup_logging()  # runs again on every re-run, which is harmless: only the first call adds the printer
+log = logging.getLogger("shopassist.ui")  # not __name__: Streamlit runs this file as "__main__"
 
 st.set_page_config(page_title="ShopAssist", page_icon="🛒")
 
@@ -22,6 +30,12 @@ def start_new_conversation() -> None:
 if "messages" not in st.session_state:
     start_new_conversation()
 
+log.debug(
+    "Script runs from the top: %d message(s) on the page, conversation %s",
+    len(st.session_state.messages),
+    st.session_state.conversation_id or "(new)",
+)
+
 
 def show_details(reply: ChatReply) -> None:
     """What happened behind the answer: handy for demos and for learning how the agent works."""
@@ -30,6 +44,18 @@ def show_details(reply: ChatReply) -> None:
         for call in reply.tool_calls:
             st.code(f"{call['name']}({call['input']})", language="python")
         st.caption(f"Tokens: {reply.input_tokens} in, {reply.output_tokens} out")
+
+
+def answer_text(events: Iterator[tuple[str, str | ChatReply]]) -> Iterator[str]:
+    """Pass on the pieces of text to show, and put the rest in session_state as it arrives."""
+    for kind, value in events:
+        if kind == "conversation":
+            # Saved before there is any text: if we stop waiting now, the next message still continues this chat.
+            st.session_state.conversation_id = value
+        elif kind == "token":
+            yield value
+        elif kind == "done":
+            st.session_state.messages.append({"role": "assistant", "content": value.reply, "reply": value})
 
 
 # ---------------------------------------------------------------- sidebar
@@ -61,20 +87,26 @@ if prompt := st.chat_input("Ask about products, your orders, returns or shipping
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
+        answer = st.empty()
         try:
             # A new connection per message: a kept-open one goes stale when the API restarts, and the
             # next message would fail. The cost is tiny next to the seconds the model takes.
             s = get_settings()
-            with st.spinner("Thinking..."), make_client(s.api_url, s.page_timeout_seconds) as client:
-                reply = send_message(client, int(customer_id), prompt, st.session_state.conversation_id)
+            with make_client(s.api_url, s.page_timeout_seconds) as client, answer.container():
+                text = answer_text(stream_message(client, int(customer_id), prompt, st.session_state.conversation_id))
+                with st.spinner("Thinking..."):
+                    first = next(text, "")  # nothing to show until the model starts writing the answer
+                st.write_stream(chain([first], text))
         except ChatClientError as e:
+            log.warning("Showing an error: %s", e)
+            answer.empty()  # don't leave half an answer on the page
             st.error(str(e))
             if e.conversation_lost:
                 start_new_conversation()
             else:
                 st.session_state.messages.pop()  # not answered: let the user send it again
         else:
-            st.session_state.conversation_id = reply.conversation_id
-            st.markdown(reply.reply)
+            reply = st.session_state.messages[-1]["reply"]
+            log.debug("Replacing the streamed text with the final answer (%d chars)", len(reply.reply))
+            answer.markdown(reply.reply)  # the final answer, without any "Let me look that up" before it
             show_details(reply)
-            st.session_state.messages.append({"role": "assistant", "content": reply.reply, "reply": reply})

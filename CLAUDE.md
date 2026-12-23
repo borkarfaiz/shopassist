@@ -30,7 +30,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/cli.py` – interactive REPL
 - `src/shopassist/embeddings.py` – Gemini embeddings (documents vs queries); `embed_products.py` – incremental embedding script
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
-- `src/shopassist/api.py` – FastAPI `/chat`; conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`)
+- `src/shopassist/api.py` – FastAPI `/chat` and `/chat/stream` (server-sent events; the answer runs in its own thread, so it is saved even if the client leaves); conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`)
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI)
 - `alembic/` – migrations; `tests/` – pytest
 

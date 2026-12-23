@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # Where the Streamlit page (ui.py) finds the API.
     api_url: str = "http://127.0.0.1:8000"
-    # How long the page waits for an answer. VS Code's launch.json raises it, so you can pause at a breakpoint.
+    # How long the page waits while nothing arrives. VS Code's launch.json raises it, so you can pause at a breakpoint.
     page_timeout_seconds: float = 120
 
     # Which LLM runs the agent. Switching provider only needs this line plus that provider's key.

@@ -1,10 +1,12 @@
 """A fake chat model for tests: it replies from a script instead of calling Gemini or Claude."""
 
+import re
+from collections.abc import Iterator
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from shopassist.specialists import SUPERVISOR_PROMPT
 
@@ -19,10 +21,10 @@ def answer(text: str, input_tokens: int = 10, output_tokens: int = 5) -> AIMessa
     return AIMessage(content=text, usage_metadata=usage)
 
 
-def tool_call(name: str, args: dict, call_id: str = "call-1") -> AIMessage:
-    """The model asking for one tool."""
+def tool_call(name: str, args: dict, call_id: str = "call-1", text: str = "") -> AIMessage:
+    """The model asking for one tool. Some models also write a line first, e.g. "Let me look that up."."""
     usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
-    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}], usage_metadata=usage)
+    return AIMessage(content=text, tool_calls=[{"name": name, "args": args, "id": call_id}], usage_metadata=usage)
 
 
 class ScriptedModel(BaseChatModel):
@@ -59,3 +61,12 @@ class ScriptedModel(BaseChatModel):
             raise reply
         # A fresh copy each time: LangGraph replaces a saved message that has the same id.
         return ChatResult(generations=[ChatGeneration(message=reply.model_copy(update={"id": None}))])
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs) -> Iterator[ChatGenerationChunk]:
+        """The same reply word by word. LangChain calls this instead of _generate when someone wants the tokens."""
+        reply = self._generate(messages, stop, run_manager, **kwargs).generations[0].message
+        for word in re.findall(r"\S+\s*", reply.text):
+            yield ChatGenerationChunk(message=AIMessageChunk(content=word))
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(content="", tool_calls=reply.tool_calls, usage_metadata=reply.usage_metadata)
+        )

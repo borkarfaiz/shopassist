@@ -1,6 +1,6 @@
 """Tests for the LangGraph agent. A scripted fake model replaces Gemini/Claude, so no API key is needed.
 
-Most tests keep conversations in memory (InMemorySaver); the last one uses the real Postgres
+Most tests keep conversations in memory (InMemorySaver); one uses the real Postgres
 checkpointer to show a conversation survives a restart. Orders come from the seed script
 (order 1042 belongs to customer 1).
 """
@@ -16,7 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from shopassist import graph
 from shopassist.agents import AgentError
 from shopassist.config import Settings
-from shopassist.graph import MAX_TURNS, ConversationNotFound, ShopAssistant, postgres_checkpointer
+from shopassist.graph import GIVE_UP, MAX_TURNS, ConversationNotFound, ShopAssistant, postgres_checkpointer
 from tests.fakes import ScriptedModel, answer, tool_call
 
 
@@ -168,3 +168,33 @@ def test_message_and_reply_are_logged_only_at_debug(caplog, level, visible):
 
     assert ("my address is" in caplog.text) == visible
     assert ("It ships to" in caplog.text) == visible
+
+
+# ---------------------------------------------------------------- streaming
+def test_tokens_are_only_the_specialists_text():
+    assistant, _ = make(
+        tool_call("get_order", {"order_id": 1042}, text="Let me check."), answer("It shipped yesterday.")
+    )
+    tokens = []
+    result = assistant.chat(new_id(), 1, "Where is #1042?", on_token=tokens.append)
+    # No supervisor reply ("order") and no tool result; a gap between two separate messages.
+    assert tokens == ["Let ", "me ", "check.", "\n\n", "It ", "shipped ", "yesterday."]
+    assert result.text == "It shipped yesterday."
+
+
+def test_streaming_doesnt_repeat_earlier_answers_and_saves_the_same_history():
+    assistant, _ = make(answer("one"), answer("two"))
+    conversation_id = new_id()
+    tokens = []
+    assistant.chat(conversation_id, 1, "first")
+    assistant.chat(conversation_id, 1, "second", on_token=tokens.append)
+    assert tokens == ["two"]
+    messages = assistant.graph.get_state(assistant._config(conversation_id)).values["messages"]
+    assert [m.text for m in messages] == ["first", "one", "second", "two"]
+
+
+def test_giving_up_is_streamed_too():
+    assistant, _ = make(tool_call("list_my_orders", {}), repeat_last=True)
+    tokens = []
+    result = assistant.chat(new_id(), 1, "loop", on_token=tokens.append)
+    assert "".join(tokens) == result.text == GIVE_UP
