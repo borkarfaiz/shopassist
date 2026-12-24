@@ -4,6 +4,9 @@ Run (with the API running too):  uv run streamlit run src/shopassist/ui.py
 
 Streamlit re-runs this whole script on every click or message. Anything that must survive
 between runs (the chat so far, the conversation id) lives in st.session_state.
+
+A browser refresh empties st.session_state too, but not the URL. So the customer and the conversation id
+are also kept there, and the API still has the messages.
 """
 
 import logging
@@ -12,14 +15,21 @@ from itertools import chain
 
 import streamlit as st
 
-from shopassist.chat_client import ChatClientError, ChatReply, fetch_conversation, make_client, stream_message
+from shopassist.chat_client import (
+    ChatClientError,
+    ChatReply,
+    Conversation,
+    fetch_conversation,
+    make_client,
+    stream_message,
+)
 from shopassist.config import get_settings
 from shopassist.logging_setup import setup_logging
 
 setup_logging()  # runs again on every re-run, which is harmless: only the first call adds the printer
 log = logging.getLogger("shopassist.ui")  # not __name__: Streamlit runs this file as "__main__"
 
-CHECK_EVERY_SECONDS = 5  # how often to ask whether a refund has been decided
+CHECK_EVERY_SECONDS = 5  # how often to ask whether an answer we wait for is there
 
 st.set_page_config(page_title="ShopAssist", page_icon="🛒")
 
@@ -27,17 +37,39 @@ st.set_page_config(page_title="ShopAssist", page_icon="🛒")
 def start_new_conversation() -> None:
     st.session_state.messages = []  # [{"role": "user" | "assistant", "content": str, "reply": ChatReply | None}]
     st.session_state.conversation_id = None
-    st.session_state.waiting = False  # paused until our team decides on a refund
+    st.session_state.status = "ready"  # or "waiting_for_approval" (a refund) or "answering", as in the API
+    st.query_params.pop("conversation", None)
 
 
-if "waiting" not in st.session_state:
-    start_new_conversation()
+def show_saved(saved: Conversation) -> None:
+    """Show the conversation as the API has it. It only saves the text, so "Tools used" is gone."""
+    st.session_state.messages = [{"role": m["role"], "content": m["text"], "reply": None} for m in saved.messages]
+    st.session_state.status = saved.status
 
-log.debug(
-    "Script runs from the top: %d message(s) on the page, conversation %s",
-    len(st.session_state.messages),
-    st.session_state.conversation_id or "(new)",
-)
+
+def open_page(customer_id: int) -> None:
+    """A new session: continue the conversation in the URL (the page was refreshed), or start a new one."""
+    conversation_id = st.query_params.get("conversation")
+    if conversation_id is None:
+        start_new_conversation()
+        return
+    s = get_settings()
+    try:
+        with make_client(s.api_url, s.page_timeout_seconds) as client:
+            saved = fetch_conversation(client, customer_id, conversation_id)
+    except ChatClientError as e:
+        log.warning("Couldn't load conversation %s: %s", conversation_id, e)
+        if e.conversation_lost:
+            start_new_conversation()
+            st.warning(str(e))
+            return
+        # E.g. the API is down. Nothing is in session_state yet, so the next run tries again.
+        st.error(str(e))
+        st.button("Try again")
+        st.stop()
+    log.info("Loaded conversation %s: %d message(s), %s", conversation_id, len(saved.messages), saved.status)
+    st.session_state.conversation_id = conversation_id
+    show_saved(saved)
 
 
 def show_details(reply: ChatReply) -> None:
@@ -55,6 +87,7 @@ def answer_text(events: Iterator[tuple[str, str | ChatReply]]) -> Iterator[str]:
         if kind == "conversation":
             # Saved before there is any text: if we stop waiting now, the next message still continues this chat.
             st.session_state.conversation_id = value
+            st.query_params["conversation"] = value  # for a refresh, also one halfway through the answer
         elif kind == "token":
             yield value
         elif kind == "done":
@@ -62,25 +95,35 @@ def answer_text(events: Iterator[tuple[str, str | ChatReply]]) -> Iterator[str]:
 
 
 @st.fragment(run_every=CHECK_EVERY_SECONDS)
-def wait_for_decision(customer_id: int) -> None:
+def wait_for_answer(customer_id: int) -> None:
     """Ask the API for the answer. Streamlit re-runs only this function every few seconds, not the whole page."""
-    st.info("Waiting for our team to decide on your refund. The answer will appear here.", icon="⏳")
+    status = st.session_state.status
+    if status == "waiting_for_approval":
+        st.info("Waiting for our team to decide on your refund. The answer will appear here.", icon="⏳")
+    else:  # the page was refreshed before the answer was complete
+        st.info("Still working on your last message. The answer will appear here.", icon="⏳")
     s = get_settings()
     try:
         with make_client(s.api_url, s.page_timeout_seconds) as client:
             saved = fetch_conversation(client, customer_id, st.session_state.conversation_id)
     except ChatClientError as e:
         if not e.conversation_lost:
-            log.warning("Couldn't check for a decision, trying again: %s", e)
+            log.warning("Couldn't check for an answer, trying again: %s", e)
             return
         start_new_conversation()
     else:
-        if saved.status != "ready":
-            return
-        log.info("The refund was decided: showing the answer")
-        st.session_state.waiting = False
-        st.session_state.messages.append({"role": "assistant", "content": saved.messages[-1]["text"], "reply": None})
-    st.rerun()  # the whole page: show the answer and unlock the input
+        if saved.status in ("answering", status):
+            return  # nothing new
+        log.info("The conversation went from %s to %s", status, saved.status)
+        if status == "waiting_for_approval":
+            # Only add the outcome, to keep what is on the page and not saved: "Tools used" and the waiting text.
+            st.session_state.messages.append(
+                {"role": "assistant", "content": saved.messages[-1]["text"], "reply": None}
+            )
+            st.session_state.status = saved.status
+        else:
+            show_saved(saved)
+    st.rerun()  # the whole page: show the answer, and lock or unlock the input
 
 
 # ---------------------------------------------------------------- sidebar
@@ -90,6 +133,8 @@ with st.sidebar:
         "Customer ID",
         min_value=1,
         step=1,
+        key="customer",
+        bind="query-params",  # Streamlit keeps it in the URL (?customer=2), except the default, 1
         help="DEV ONLY: stands in for a login. Seeded customers are 1 and 2.",
         on_change=start_new_conversation,  # a conversation belongs to one customer
     )
@@ -100,17 +145,26 @@ with st.sidebar:
 # ---------------------------------------------------------------- chat
 st.title("🛒 ShopAssist")
 
+if "status" not in st.session_state:
+    open_page(int(customer_id))
+
+log.debug(
+    "Script runs from the top: %d message(s) on the page, conversation %s",
+    len(st.session_state.messages),
+    st.session_state.conversation_id or "(new)",
+)
+
 for m in st.session_state.messages:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
         if m["reply"]:
             show_details(m["reply"])
 
-if st.session_state.waiting:
-    wait_for_decision(int(customer_id))
-
 if prompt := st.chat_input(
-    "Ask about products, your orders, returns or shipping", max_chars=2000, disabled=st.session_state.waiting
+    "Ask about products, your orders, returns or shipping",
+    max_chars=2000,
+    # Not while "answering": if the API crashed halfway, only a new message gets the conversation going again.
+    disabled=st.session_state.status == "waiting_for_approval",
 ):
     st.session_state.messages.append({"role": "user", "content": prompt, "reply": None})
     with st.chat_message("user"):
@@ -140,6 +194,9 @@ if prompt := st.chat_input(
             log.debug("Replacing the streamed text with the final answer (%d chars)", len(reply.reply))
             answer.markdown(reply.reply)  # the final answer, without any "Let me look that up" before it
             show_details(reply)
+            st.session_state.status = "waiting_for_approval" if reply.waiting_for_approval else "ready"
             if reply.waiting_for_approval:
-                st.session_state.waiting = True
                 st.rerun()  # the input is already on the page: draw it again, locked
+
+if st.session_state.status != "ready":
+    wait_for_answer(int(customer_id))

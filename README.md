@@ -86,6 +86,10 @@ uv run streamlit run src/shopassist/ui.py
 It opens http://localhost:8501. Pick a customer in the sidebar (1 or 2; a dev stand-in for login), then chat. Under each
 answer, **Tools used** shows which tools the agent called, with what input, and how many tokens it took.
 
+The customer and the conversation id are kept in the URL (`?customer=2&conversation=...`), so refreshing the page brings the
+chat back, also while a refund waits or an answer is still being written. The API checks the owner every time, so someone
+else's id shows nothing. **Tools used** isn't saved, so it is gone after a refresh.
+
 The page is thin on purpose: it only calls `/chat/stream` (through `chat_client.py`) and has no agent or database code, so it
 stays the same when the backend changes. In VS Code, the **API + chat page** launch configuration starts both in the
 debugger. Set `API_URL` in `.env` if the API runs somewhere other than http://127.0.0.1:8000.

@@ -15,10 +15,10 @@ UI = Path(chat_client.__file__).with_name("ui.py")
 def page(monkeypatch):
     """page(*events) opens the page; sending a message then gives these events (an exception is raised).
 
-    `page.sent` holds the conversation id each message was sent with.
+    `url`: the query parameters it is opened with. `page.sent`: the conversation id each message was sent with.
     """
 
-    def open_page(*events) -> AppTest:
+    def open_page(*events, url: dict[str, str] | None = None) -> AppTest:
         def stream(client, customer_id, message, conversation_id=None):
             open_page.sent.append(conversation_id)
             for event in events:
@@ -27,7 +27,10 @@ def page(monkeypatch):
                 yield event
 
         monkeypatch.setattr(chat_client, "stream_message", stream)
-        return AppTest.from_file(UI, default_timeout=10).run()
+        at = AppTest.from_file(UI, default_timeout=10)
+        for name, value in (url or {}).items():
+            at.query_params[name] = value
+        return at.run()
 
     open_page.sent = []
     return open_page
@@ -97,3 +100,112 @@ def test_waits_for_a_refund_decision_then_shows_the_answer(page, monkeypatch):
     assert not at.exception
     assert shown(at) == ["Yes", "Waiting for approval.", "Approved!"]
     assert not at.chat_input[0].disabled and not at.info
+
+
+# ---------------------------------------------------------------- after a refresh: a new session, the same URL
+@pytest.fixture
+def api(monkeypatch):
+    """The conversation the API has saved: set `api.saved` (an exception is raised). `api.asked` holds the calls."""
+
+    class Api:
+        saved: Conversation | ChatClientError
+        asked: list[tuple[int, str]]
+
+    def fetch(client, customer_id, conversation_id):
+        Api.asked.append((customer_id, conversation_id))
+        if isinstance(Api.saved, Exception):
+            raise Api.saved
+        return Api.saved
+
+    Api.asked = []
+    monkeypatch.setattr(chat_client, "fetch_conversation", fetch)
+    return Api
+
+
+QUESTION = {"role": "user", "text": "Where is #1042?"}
+ANSWER = {"role": "assistant", "text": "It shipped."}
+
+
+def test_the_url_holds_the_conversation_until_a_new_one_starts(page):
+    at = page(("conversation", "abc"), ChatClientError("Took too long."))
+    assert "conversation" not in at.query_params
+    at.chat_input[0].set_value("hello").run()
+    assert at.query_params["conversation"] == "abc"  # already there, although the answer never came
+
+    at.button[0].click().run()  # New conversation
+    assert "conversation" not in at.query_params
+
+    at.chat_input[0].set_value("hello").run()
+    at.number_input[0].set_value(2).run()  # another customer
+    assert "conversation" not in at.query_params
+
+
+def test_a_refresh_brings_the_conversation_back(page, api):
+    api.saved = Conversation("ready", [QUESTION, ANSWER])
+    done = ("done", ChatReply("abc", "Tomorrow.", [], 10, 5))
+    at = page(("conversation", "abc"), done, url={"customer": "2", "conversation": "abc"})
+    assert not at.exception
+    assert shown(at) == ["Where is #1042?", "It shipped."]
+    assert not at.chat_input[0].disabled and not at.info
+
+    at.chat_input[0].set_value("When does it arrive?").run()
+    assert shown(at) == ["Where is #1042?", "It shipped.", "When does it arrive?", "Tomorrow."]
+    assert page.sent == ["abc"]
+    assert api.asked == [(2, "abc")]  # as customer 2, and only once
+
+
+def test_a_refresh_while_a_refund_waits_still_shows_the_outcome(page, api):
+    api.saved = Conversation("waiting_for_approval", [{"role": "user", "text": "Yes"}])
+    at = page(url={"conversation": "abc"})
+    assert at.chat_input[0].disabled and "refund" in at.info[0].value
+
+    api.saved = Conversation("ready", [{"role": "user", "text": "Yes"}, {"role": "assistant", "text": "Approved!"}])
+    at.run()
+    assert not at.exception
+    assert shown(at) == ["Yes", "Approved!"]
+    assert not at.chat_input[0].disabled and not at.info
+
+
+def test_a_refresh_halfway_through_an_answer(page, api):
+    api.saved = Conversation("answering", [QUESTION])
+    at = page(("conversation", "abc"), ChatClientError("Still answering."), url={"conversation": "abc"})
+    assert shown(at) == ["Where is #1042?"]
+    assert "Still working" in at.info[0].value
+    assert not at.chat_input[0].disabled  # after a crash of the API, only a new message helps
+
+    at.chat_input[0].set_value("hello?").run()  # too early: refused, and the page keeps waiting
+    assert [e.value for e in at.error] == ["Still answering."] and at.info
+
+    api.saved = Conversation("ready", [QUESTION, ANSWER])
+    at.run()
+    assert not at.exception
+    assert shown(at) == ["Where is #1042?", "It shipped."] and not at.info
+
+
+def test_a_refresh_halfway_through_an_answer_that_asks_for_a_refund(page, api):
+    api.saved = Conversation("answering", [{"role": "user", "text": "Yes"}])
+    at = page(url={"conversation": "abc"})
+    api.saved = Conversation("waiting_for_approval", [{"role": "user", "text": "Yes"}])
+    at.run()
+    assert not at.exception
+    assert at.chat_input[0].disabled and "refund" in at.info[0].value
+
+
+def test_a_conversation_in_the_url_that_does_not_exist_or_is_someone_elses(page, api):
+    api.saved = ChatClientError("This conversation no longer exists.", conversation_lost=True)
+    at = page(url={"conversation": "abc"})
+    assert not at.exception
+    assert [w.value for w in at.warning] == ["This conversation no longer exists."]
+    assert "conversation" not in at.query_params and not at.chat_input[0].disabled
+
+
+def test_a_refresh_while_the_api_is_down_can_be_tried_again(page, api):
+    api.saved = ChatClientError("Can't reach the API")
+    at = page(url={"conversation": "abc"})
+    assert not at.exception
+    assert [e.value for e in at.error] == ["Can't reach the API"] and not at.chat_input
+    assert at.query_params["conversation"] == "abc"
+
+    api.saved = Conversation("ready", [QUESTION, ANSWER])
+    next(b for b in at.button if b.label == "Try again").click().run()
+    assert shown(at) == ["Where is #1042?", "It shipped."] and not at.error
