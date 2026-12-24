@@ -31,12 +31,13 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/cli.py` – interactive REPL
 - `src/shopassist/embeddings.py` – Gemini embeddings (documents vs queries); `embed_products.py` – incremental embedding script
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
-- `src/shopassist/api.py` – FastAPI `/chat` and `/chat/stream` (server-sent events; the answer runs in its own thread, so it is saved even if the client leaves); conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`)
+- `src/shopassist/api.py` – FastAPI `/chat` and `/chat/stream` (server-sent events; the answer runs in its own thread, so it is saved even if the client leaves); conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`); `/conversations/{id}` for the page; `/approvals` for staff
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI)
 - `alembic/` – migrations; `tests/` – pytest
 
 ## Rules
 - **Security:** the customer identity (`customer_id`) comes from the session/auth context, NEVER from model-generated tool input. Tools must scope every query to that customer.
+- Staff endpoints (`/approvals`) need `require_staff` (`X-Staff-Key` = `STAFF_KEY` in `.env`), never the customer header.
 - Tool results are JSON strings; failures return `is_error: true` with a message the model can act on. Never raise out of `execute_tool`.
 - Validate tool input with Pydantic before touching the DB.
 - Always append the model's full reply (not just text) to `history`.

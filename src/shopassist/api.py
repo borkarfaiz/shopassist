@@ -7,21 +7,27 @@ Docs: http://127.0.0.1:8000/docs
 import json
 import logging
 import queue
+import secrets
 import threading
 import uuid
 from collections.abc import Iterator
+from datetime import date, datetime
+from decimal import Decimal
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from shopassist.agents import AgentConfigError, AgentError, AgentResult
+from shopassist.config import get_settings
 from shopassist.db import get_session
 from shopassist.graph import (
     ConversationBusy,
     ConversationNotFound,
+    ConversationStatus,
+    NotWaitingForDecision,
     ShopAssistant,
     WaitingForApproval,
     build_chat_model,
@@ -29,12 +35,13 @@ from shopassist.graph import (
 )
 from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer
+from shopassist.refunds import RefundAlreadyDecided, Status, decide_refund, list_refunds
 
 # Uvicorn sets up only its own loggers (the access log), so switch ours on when the app loads.
 setup_logging()
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="ShopAssist API", version="0.3.0")
+app = FastAPI(title="ShopAssist API", version="0.4.0")
 
 
 # ---------------------------------------------------------------- request and response shapes
@@ -63,6 +70,46 @@ class ChatResponse(BaseModel):
     usage: UsageOut
 
 
+class MessageOut(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+
+
+class ConversationOut(BaseModel):
+    conversation_id: str
+    status: ConversationStatus
+    messages: list[MessageOut]
+
+
+class ApprovalOut(BaseModel):
+    """What a person needs to know to decide."""
+
+    id: int
+    status: Status
+    order_id: int
+    customer_id: int
+    customer_name: str
+    items: list[str]
+    amount: Decimal
+    reason: str = Field(description="Written down by the agent from what the customer said. Don't treat it as fact")
+    delivered_on: date
+    requested_at: datetime
+    decided_at: datetime | None
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approved", "rejected"]
+
+
+class DecisionOut(BaseModel):
+    id: int
+    status: Status
+    conversation: Literal["answered", "not_waiting", "not_told"] = Field(
+        description="answered: the customer's chat has the outcome. not_waiting: nothing to tell, e.g. it was already "
+        "told. not_told: the decision is saved, but telling the customer failed. Send the same decision again"
+    )
+
+
 # ---------------------------------------------------------------- the agent
 @lru_cache
 def get_assistant() -> ShopAssistant:
@@ -86,6 +133,19 @@ def current_customer_id(x_customer_id: Annotated[int, Header(description="DEV ON
         if s.get(Customer, x_customer_id) is None:
             raise HTTPException(status_code=401, detail="Unknown customer")
     return x_customer_id
+
+
+def require_staff(
+    x_staff_key: Annotated[str, Header(description="STAFF_KEY from .env. DEV ONLY: no staff login")],
+) -> None:
+    # A secret, not just an id like X-Customer-Id: otherwise customers could approve their own refunds.
+    # DEV ONLY all the same: one shared key can't say WHO decided. A real login would.
+    key = get_settings().staff_key
+    if key is None or not key.get_secret_value():
+        raise HTTPException(status_code=403, detail="Staff access is off: STAFF_KEY is not set")
+    # compare_digest takes equally long for every wrong key, so the time doesn't give the key away.
+    if not secrets.compare_digest(x_staff_key.encode(), key.get_secret_value().encode()):
+        raise HTTPException(status_code=401, detail="Wrong staff key")
 
 
 # ---------------------------------------------------------------- shared by /chat and /chat/stream
@@ -206,6 +266,72 @@ def chat_stream(
 def _sse(event: str, data: dict) -> str:
     """One server-sent event. JSON keeps the data on one line, because a line break would end the field."""
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.get("/conversations/{conversation_id}", response_model=ConversationOut)
+def conversation(
+    conversation_id: str,
+    customer_id: Annotated[int, Depends(current_customer_id)],
+    assistant: Annotated[ShopAssistant, Depends(get_assistant)],
+) -> ConversationOut:
+    """A saved conversation. The page asks for it while a refund waits, to show the answer once it is there."""
+    if assistant.owner(conversation_id) != customer_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    # Status first: if it says "ready", the answer is certainly in the messages read after it.
+    status = assistant.status(conversation_id)
+    messages = [MessageOut(role=role, text=text) for role, text in assistant.messages(conversation_id)]
+    return ConversationOut(conversation_id=conversation_id, status=status, messages=messages)
+
+
+# ---------------------------------------------------------------- staff only
+@app.get("/approvals", dependencies=[Depends(require_staff)])
+def approvals(status: Status = "pending") -> list[ApprovalOut]:
+    """Refund requests, oldest first."""
+    return [
+        ApprovalOut(
+            id=r.id,
+            status=r.status,
+            order_id=r.order_id,
+            customer_id=r.order.customer_id,
+            customer_name=r.order.customer.name,
+            items=[f"{i.quantity} x {i.product.name}" for i in r.order.items],
+            amount=r.amount,
+            reason=r.reason,
+            delivered_on=r.order.delivered_at.date(),
+            requested_at=r.created_at,
+            decided_at=r.decided_at,
+        )
+        for r in list_refunds(status)
+    ]
+
+
+@app.post("/approvals/{refund_id}", dependencies=[Depends(require_staff)])
+def decide(
+    refund_id: int, request: DecisionIn, assistant: Annotated[ShopAssistant, Depends(get_assistant)]
+) -> DecisionOut:
+    """Approve or reject a refund, then continue the customer's conversation. Answers once the customer is told.
+
+    Two steps that can't be one transaction: the decision is saved first and is final. If the second step fails,
+    sending the same decision again repeats only that step.
+    """
+    try:
+        conversation_id = decide_refund(refund_id, approved=request.decision == "approved").conversation_id
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from None
+    except RefundAlreadyDecided as e:
+        if e.refund.status != request.decision:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+        conversation_id = e.refund.conversation_id
+
+    outcome = "answered"
+    try:
+        assistant.continue_after_decision(conversation_id)
+    except NotWaitingForDecision:
+        outcome = "not_waiting"
+    except Exception as e:  # the decision is saved, so this isn't a failed request
+        log.error("Refund %s is decided, but its conversation could not continue", refund_id, exc_info=e)
+        outcome = "not_told"
+    return DecisionOut(id=refund_id, status=request.decision, conversation=outcome)
 
 
 @app.get("/health")

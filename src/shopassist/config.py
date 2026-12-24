@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # How long the page waits while nothing arrives. VS Code's launch.json raises it, so you can pause at a breakpoint.
     page_timeout_seconds: float = 120
 
+    # Needed to approve or reject refunds (header X-Staff-Key). Unset = nobody can.
+    staff_key: SecretStr | None = None
+
     # Which LLM runs the agent. Switching provider only needs this line plus that provider's key.
     llm_provider: Literal["gemini", "anthropic"] = "gemini"
 

@@ -22,7 +22,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
@@ -62,6 +62,7 @@ __all__ = [
     "MAX_TURNS",
     "ConversationBusy",
     "ConversationNotFound",
+    "ConversationStatus",
     "NotWaitingForDecision",
     "ShopAssistant",
     "WaitingForApproval",
@@ -99,6 +100,9 @@ class WaitingForApproval(AgentError):
 
 class NotWaitingForDecision(Exception):
     """Nothing to continue: the conversation isn't paused, or its refund hasn't been decided yet."""
+
+
+ConversationStatus = Literal["ready", "answering", "waiting_for_approval"]
 
 
 class PendingRefund(TypedDict):
@@ -323,6 +327,22 @@ class ShopAssistant:
         """The customer a conversation belongs to, or None if there's no such conversation."""
         return self.graph.get_state(self._config(conversation_id)).values.get("customer_id")
 
+    def messages(self, conversation_id: str) -> list[tuple[Literal["user", "assistant"], str]]:
+        """What the customer saw: their messages and the final answers, without tool calls and results."""
+        saved = self.graph.get_state(self._config(conversation_id)).values.get("messages", [])
+        return [
+            ("user", m.text) if isinstance(m, HumanMessage) else ("assistant", _text(m))
+            for m in saved
+            if isinstance(m, HumanMessage) or _is_answer(m)
+        ]
+
+    def status(self, conversation_id: str) -> ConversationStatus:
+        state = self.graph.get_state(self._config(conversation_id)).values
+        if state.get("refund"):
+            return "waiting_for_approval"
+        # After a decision the pause is over a few seconds before the specialist has written its answer.
+        return "ready" if _is_answer(state["messages"][-1]) else "answering"
+
     def forget(self, conversation_id: str) -> None:
         self.checkpointer.delete_thread(conversation_id)
 
@@ -468,7 +488,7 @@ class ShopAssistant:
         """After a failure (e.g. a rate limit), remove everything after the last answer so the customer can retry."""
         config = self._config(conversation_id)
         messages = self.graph.get_state(config).values.get("messages", [])
-        answered = [i for i, m in enumerate(messages) if isinstance(m, AIMessage) and not m.tool_calls]
+        answered = [i for i, m in enumerate(messages) if _is_answer(m)]
         if not answered:
             self.forget(conversation_id)  # the first message failed: leave no empty conversation behind
             return
@@ -478,6 +498,11 @@ class ShopAssistant:
             self.graph.update_state(
                 config, {"messages": [RemoveMessage(id=m.id) for m in unfinished]}, as_node=DEFAULT_SPECIALIST
             )
+
+
+def _is_answer(message: BaseMessage) -> bool:
+    """A final answer, as opposed to a request for tools."""
+    return isinstance(message, AIMessage) and not message.tool_calls
 
 
 def _text(message: AIMessage) -> str:

@@ -1,4 +1,4 @@
-"""Calls the /chat/stream API. Used by the Streamlit page (ui.py), kept separate so it can be tested.
+"""Calls the chat API. Used by the Streamlit page (ui.py), kept separate so it can be tested.
 
 The page never talks to the agent or the database directly: the API does the customer check
 and keeps the conversation, so the page stays the same when the backend changes (LangGraph, day 3).
@@ -32,6 +32,15 @@ class ChatReply:
     tool_calls: list[dict[str, Any]]
     input_tokens: int
     output_tokens: int
+    waiting_for_approval: bool = False  # paused until our team decides on a refund: takes no messages until then
+
+
+@dataclass
+class Conversation:
+    """A conversation as the API has it saved."""
+
+    status: str  # ready | answering | waiting_for_approval
+    messages: list[dict[str, str]]  # [{"role": "user" | "assistant", "text": str}]
 
 
 def make_client(api_url: str, timeout: float) -> httpx.Client:
@@ -93,6 +102,16 @@ def stream_message(
     raise ChatClientError("The connection was lost before the answer was complete. Try again.")
 
 
+def fetch_conversation(client: httpx.Client, customer_id: int, conversation_id: str) -> Conversation:
+    try:
+        r = client.get(f"/conversations/{conversation_id}", headers={"X-Customer-Id": str(customer_id)})
+    except httpx.TransportError:  # includes timeouts
+        raise ChatClientError(f"Can't reach the API at {client.base_url}. Is the API running?") from None
+    if r.is_error:
+        raise _refused(r)
+    return Conversation(status=r.json()["status"], messages=r.json()["messages"])
+
+
 def _events(lines: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
     """Server-sent events: an "event:" line, a "data:" line with JSON, then an empty line."""
     event = ""
@@ -110,6 +129,7 @@ def _reply(body: dict[str, Any]) -> ChatReply:
         tool_calls=body["tool_calls"],
         input_tokens=body["usage"]["input_tokens"],
         output_tokens=body["usage"]["output_tokens"],
+        waiting_for_approval=body["waiting_for_approval"],
     )
 
 

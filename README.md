@@ -148,6 +148,20 @@ returns -> tools (checks the rules, saves the request) -> approval (interrupt: p
 - The decision is saved in `refunds` first (`decide_refund`), then `continue_after_decision` resumes the graph.
 - No real payment is made: "approved" is only a status.
 
+Staff decide at http://127.0.0.1:8000/docs. Set `STAFF_KEY` in `.env` first (any long text) and restart the API. Without
+it, nobody can decide.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /approvals?status=pending` | staff (`X-Staff-Key`) | the requests, with customer, items, amount and reason |
+| `POST /approvals/{id}` with `{"decision": "approved"}` or `"rejected"` | staff | saves the decision, then continues the chat |
+| `GET /conversations/{id}` | the customer (`X-Customer-Id`) | saved messages, and `ready`, `answering` or `waiting_for_approval` |
+
+- A decision is final. If the reply says `not_told`, the decision is saved but the chat couldn't continue: send the same
+  decision again.
+- The chat page locks its input while a refund waits. It asks for the conversation every 5 seconds and shows the answer.
+- The staff key is a **development stand-in** too: one shared key can't say who decided.
+
 ## How the agent loop works (day 1)
 
 1. Send the conversation plus the tool schemas to the model.

@@ -6,7 +6,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from shopassist import chat_client
-from shopassist.chat_client import ChatClientError, ChatReply
+from shopassist.chat_client import ChatClientError, ChatReply, Conversation
 
 UI = Path(chat_client.__file__).with_name("ui.py")
 
@@ -65,3 +65,35 @@ def test_a_lost_conversation_starts_over(page):
     at.chat_input[0].set_value("hello").run()
     at.chat_input[0].set_value("hello").run()
     assert page.sent == [None, None]
+
+
+def test_waits_for_a_refund_decision_then_shows_the_answer(page, monkeypatch):
+    saved = Conversation("waiting_for_approval", [{"role": "user", "text": "Yes"}])
+    asked = []
+
+    def fetch(client, customer_id, conversation_id):
+        asked.append((customer_id, conversation_id))
+        if isinstance(saved, Exception):
+            raise saved
+        return saved
+
+    monkeypatch.setattr(chat_client, "fetch_conversation", fetch)
+    reply = ChatReply("abc", "Waiting for approval.", [], 10, 5, waiting_for_approval=True)
+    at = page(("conversation", "abc"), ("token", "Waiting for approval."), ("done", reply))
+    at.chat_input[0].set_value("Yes").run()
+    assert not at.exception
+    assert shown(at) == ["Yes", "Waiting for approval."]
+    assert at.chat_input[0].disabled and len(at.info) == 1
+    assert asked == [(1, "abc")]
+
+    # Still waiting while the API is down, and while the model is writing. (A run stands in for the 5-second timer.)
+    saved = ChatClientError("Can't reach the API")
+    assert at.run().chat_input[0].disabled
+    saved = Conversation("answering", [])
+    assert at.run().chat_input[0].disabled
+
+    saved = Conversation("ready", [{"role": "user", "text": "Yes"}, {"role": "assistant", "text": "Approved!"}])
+    at.run()
+    assert not at.exception
+    assert shown(at) == ["Yes", "Waiting for approval.", "Approved!"]
+    assert not at.chat_input[0].disabled and not at.info

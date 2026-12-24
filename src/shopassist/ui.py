@@ -1,4 +1,4 @@
-"""Chat page in the browser. A thin layer over the /chat/stream API: no agent or database code here.
+"""Chat page in the browser. A thin layer over the chat API: no agent or database code here.
 
 Run (with the API running too):  uv run streamlit run src/shopassist/ui.py
 
@@ -12,12 +12,14 @@ from itertools import chain
 
 import streamlit as st
 
-from shopassist.chat_client import ChatClientError, ChatReply, make_client, stream_message
+from shopassist.chat_client import ChatClientError, ChatReply, fetch_conversation, make_client, stream_message
 from shopassist.config import get_settings
 from shopassist.logging_setup import setup_logging
 
 setup_logging()  # runs again on every re-run, which is harmless: only the first call adds the printer
 log = logging.getLogger("shopassist.ui")  # not __name__: Streamlit runs this file as "__main__"
+
+CHECK_EVERY_SECONDS = 5  # how often to ask whether a refund has been decided
 
 st.set_page_config(page_title="ShopAssist", page_icon="🛒")
 
@@ -25,9 +27,10 @@ st.set_page_config(page_title="ShopAssist", page_icon="🛒")
 def start_new_conversation() -> None:
     st.session_state.messages = []  # [{"role": "user" | "assistant", "content": str, "reply": ChatReply | None}]
     st.session_state.conversation_id = None
+    st.session_state.waiting = False  # paused until our team decides on a refund
 
 
-if "messages" not in st.session_state:
+if "waiting" not in st.session_state:
     start_new_conversation()
 
 log.debug(
@@ -58,6 +61,28 @@ def answer_text(events: Iterator[tuple[str, str | ChatReply]]) -> Iterator[str]:
             st.session_state.messages.append({"role": "assistant", "content": value.reply, "reply": value})
 
 
+@st.fragment(run_every=CHECK_EVERY_SECONDS)
+def wait_for_decision(customer_id: int) -> None:
+    """Ask the API for the answer. Streamlit re-runs only this function every few seconds, not the whole page."""
+    st.info("Waiting for our team to decide on your refund. The answer will appear here.", icon="⏳")
+    s = get_settings()
+    try:
+        with make_client(s.api_url, s.page_timeout_seconds) as client:
+            saved = fetch_conversation(client, customer_id, st.session_state.conversation_id)
+    except ChatClientError as e:
+        if not e.conversation_lost:
+            log.warning("Couldn't check for a decision, trying again: %s", e)
+            return
+        start_new_conversation()
+    else:
+        if saved.status != "ready":
+            return
+        log.info("The refund was decided: showing the answer")
+        st.session_state.waiting = False
+        st.session_state.messages.append({"role": "assistant", "content": saved.messages[-1]["text"], "reply": None})
+    st.rerun()  # the whole page: show the answer and unlock the input
+
+
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("ShopAssist")
@@ -81,7 +106,12 @@ for m in st.session_state.messages:
         if m["reply"]:
             show_details(m["reply"])
 
-if prompt := st.chat_input("Ask about products, your orders, returns or shipping", max_chars=2000):
+if st.session_state.waiting:
+    wait_for_decision(int(customer_id))
+
+if prompt := st.chat_input(
+    "Ask about products, your orders, returns or shipping", max_chars=2000, disabled=st.session_state.waiting
+):
     st.session_state.messages.append({"role": "user", "content": prompt, "reply": None})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -110,3 +140,6 @@ if prompt := st.chat_input("Ask about products, your orders, returns or shipping
             log.debug("Replacing the streamed text with the final answer (%d chars)", len(reply.reply))
             answer.markdown(reply.reply)  # the final answer, without any "Let me look that up" before it
             show_details(reply)
+            if reply.waiting_for_approval:
+                st.session_state.waiting = True
+                st.rerun()  # the input is already on the page: draw it again, locked

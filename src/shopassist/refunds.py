@@ -11,15 +11,17 @@ from typing import Literal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from shopassist.db import get_session
-from shopassist.models import Order, Refund
+from shopassist.models import Order, OrderItem, Refund
 
 # Must match "Return window" in docs/policies/returns.md (test_refunds.py compares the two).
 RETURN_WINDOW_DAYS = 45
 
 log = logging.getLogger(__name__)
+
+Status = Literal["pending", "approved", "rejected"]
 
 
 class RefundNotAllowed(Exception):
@@ -28,6 +30,10 @@ class RefundNotAllowed(Exception):
 
 class RefundAlreadyDecided(Exception):
     """Someone already approved or rejected this request. The first decision stands."""
+
+    def __init__(self, refund: Refund):
+        super().__init__(f"Refund request {refund.id} was already {refund.status}.")
+        self.refund = refund
 
 
 def request_refund(order_id: int, customer_id: int, reason: str, conversation_id: str) -> Refund:
@@ -78,21 +84,39 @@ def decide_refund(refund_id: int, approved: bool) -> Refund:
             .values(status="approved" if approved else "rejected", decided_at=func.now())
             .returning(Refund)
         )
-        if decided is None:
-            current = s.get(Refund, refund_id)
-            if current is None:
-                raise LookupError(f"No refund request {refund_id}.")
-            raise RefundAlreadyDecided(f"Refund request {refund_id} was already {current.status}.")
+        current = decided or s.get(Refund, refund_id)
+    # Outside the session: raising inside would roll back, and the error's refund could no longer be read.
+    if current is None:
+        raise LookupError(f"No refund request {refund_id}.")
+    if decided is None:
+        raise RefundAlreadyDecided(current)
     log.info("Refund %s for order %s: %s", decided.id, decided.order_id, decided.status)
     return decided
 
 
-def refund_status(refund_id: int) -> Literal["pending", "approved", "rejected"]:
+def refund_status(refund_id: int) -> Status:
     with get_session() as s:
         status = s.scalar(select(Refund.status).where(Refund.id == refund_id))
     if status is None:
         raise LookupError(f"No refund request {refund_id}.")
     return status
+
+
+def list_refunds(status: Status) -> list[Refund]:
+    """Requests with this status, oldest first, with the order, customer and items staff need to decide."""
+    with get_session() as s:
+        order = selectinload(Refund.order)
+        return list(
+            s.scalars(
+                select(Refund)
+                .where(Refund.status == status)
+                .options(
+                    order.selectinload(Order.customer),
+                    order.selectinload(Order.items).selectinload(OrderItem.product),
+                )
+                .order_by(Refund.created_at, Refund.id)
+            )
+        )
 
 
 def _check_rules(s: Session, order_id: int, customer_id: int) -> Order:
