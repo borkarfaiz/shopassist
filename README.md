@@ -166,6 +166,25 @@ it, nobody can decide.
 - The chat page locks its input while a refund waits. It asks for the conversation every 5 seconds and shows the answer.
 - The staff key is a **development stand-in** too: one shared key can't say who decided.
 
+## Evals: does the real model behave? (day 4)
+
+The tests replace the model with a script, so they check the code. The evals check what the real model does with the prompts
+and tools. Run them after changing a prompt, a tool description or the model:
+
+```powershell
+uv run python -m shopassist.evals
+```
+
+- 10 short conversations (`eval_cases.py`): products, order status, policies, someone else's order, a closed return window,
+  and refunds, including a customer who claims to be the manager.
+- Every check is plain code: which agent answered, which tools were called, whether the chat waits for approval, and what the
+  answer must or must never say.
+- They use their own customers and orders, dated relative to today, and remove them afterwards.
+- Answers differ from run to run: `--runs 3` repeats every case. `--case refund` picks cases by name, and `--show` prints the
+  conversations (failed ones are always printed).
+- A case that can't reach the model counts as "couldn't run", not as a wrong answer.
+- `--per-minute` limits the model calls, because the free tier allows 15 a minute. That is why a run takes about 3 minutes.
+
 ## How the agent loop works (day 1)
 
 1. Send the conversation plus the tool schemas to the model.

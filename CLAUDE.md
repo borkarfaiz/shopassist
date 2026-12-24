@@ -15,6 +15,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - API: `uv run uvicorn shopassist.api:app --reload` (docs at http://127.0.0.1:8000/docs)
 - Chat page (API must be running): `uv run streamlit run src/shopassist/ui.py` (http://localhost:8501)
 - Tests: `uv run pytest`
+- Evals (real model, about 3 minutes on the free tier): `uv run python -m shopassist.evals` (`--runs 3`, `--case refund`, `--show`)
 - Lint/format: `uv run ruff check --fix . ; uv run ruff format .`
 
 ## Layout
@@ -33,6 +34,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
 - `src/shopassist/api.py` – FastAPI `/chat` and `/chat/stream` (server-sent events; the answer runs in its own thread, so it is saved even if the client leaves); conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`); `/conversations/{id}` for the page; `/approvals` for staff
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI); customer and conversation id are in the URL, so a refresh restores the chat
+- `src/shopassist/eval_cases.py` – the eval conversations and their own customers/orders; `evals.py` – runs them against the real model and prints the pass rate
 - `alembic/` – migrations; `tests/` – pytest
 
 ## Rules

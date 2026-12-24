@@ -68,6 +68,21 @@
             "python": "${workspaceFolder}/.venv/Scripts/python.exe",
             "console": "integratedTerminal",
             "justMyCode": true
+        },
+        {
+            "name": "Evals: one refund case",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "shopassist.evals",
+            "args": [
+                "--case",
+                "refund_asks",
+                "--show"
+            ],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "console": "integratedTerminal",
+            "justMyCode": true
         }
     ],
     "compounds": [
