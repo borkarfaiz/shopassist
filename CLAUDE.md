@@ -14,7 +14,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Chat CLI: `uv run python -m shopassist.cli --customer 1`
 - API: `uv run uvicorn shopassist.api:app --reload` (docs at http://127.0.0.1:8000/docs)
 - Chat page (API must be running): `uv run streamlit run src/shopassist/ui.py` (http://localhost:8501)
-- Tests: `uv run pytest`
+- Tests: `uv run pytest` (own database `shopassist_test`, created and migrated by `tests/conftest.py`)
+- Everything before sharing: `uv run python scripts/check.py` or `/check` (lint, formatting, tests; about 90 seconds)
 - Evals (real model, about 3 minutes on the free tier): `uv run python -m shopassist.evals` (`--runs 3`, `--case refund`, `--show`)
 - Lint/format: `uv run ruff check --fix . ; uv run ruff format .`
 
@@ -36,6 +37,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI); customer and conversation id are in the URL, so a refresh restores the chat
 - `src/shopassist/eval_cases.py` – the eval conversations and their own customers/orders; `evals.py` – runs them against the real model and prints the pass rate
 - `alembic/` – migrations; `tests/` – pytest
+- `.claude/settings.json`, `.claude/hooks/` – ruff after each Python edit; `scripts/check.py` before a push or pull request
 
 ## Rules
 - **Security:** the customer identity (`customer_id`) comes from the session/auth context, NEVER from model-generated tool input. Tools must scope every query to that customer.
@@ -49,4 +51,4 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Save a refund decision (`decide_refund`) before continuing the conversation; the `refunds` table is the source of truth.
 - Never let Alembic manage LangGraph's `checkpoint*` tables (filtered in `alembic/env.py`).
 - Tests use `tests/fakes.py` (`ScriptedModel`) instead of a real LLM.
-- Run `uv run ruff check .` and `uv run pytest` before committing.
+- Commit unfinished work whenever it should be saved (start the message with `WIP:`). Run `/check` when a step is finished; a push or pull request runs it anyway.

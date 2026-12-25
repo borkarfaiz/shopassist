@@ -86,7 +86,8 @@ def test_unknown_conversation_id_is_404(client, use):
     assert send(client, "hello", conversation_id="does-not-exist").status_code == 404
 
 
-def test_missing_customer_header_is_rejected(client):
+def test_missing_customer_header_is_rejected(client, use):
+    use(assistant_with())  # otherwise the API builds the real one, which needs an API key
     assert client.post("/chat", json={"message": "hello"}).status_code == 422
 
 
@@ -94,7 +95,8 @@ def test_unknown_customer_is_rejected(client):
     assert send(client, "hello", customer_id=999).status_code == 401
 
 
-def test_empty_message_is_rejected(client):
+def test_empty_message_is_rejected(client, use):
+    use(assistant_with())
     assert send(client, "").status_code == 422
 
 

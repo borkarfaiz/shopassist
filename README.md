@@ -27,8 +27,25 @@ Try: *"Where is my order #1042?"*, *"Show me wireless headphones under $150"* or
 | Rebuild all vectors from scratch | `docker compose exec db psql -U shopassist -d shopassist -c "TRUNCATE product_embeddings, policy_chunks"`, then `embed_products` and `embed_policies` |
 | Start completely fresh | `docker compose down -v` (deletes the database volume), then every Quickstart step from `docker compose up -d` |
 
-Running `pytest` also re-seeds this database (the tests use it), so demo data you changed by hand is reset. Test vectors are
-stored under a fake model name and deleted afterwards, so the real ones are untouched.
+The tests never touch this database. They use their own, `shopassist_test`, which they create and migrate themselves.
+
+## Tests and checks
+
+```powershell
+uv run pytest                      # the tests (needs Postgres, no API key)
+uv run python scripts/check.py     # lint, formatting, then the tests (about 90 seconds)
+```
+
+Two Claude Code hooks (`.claude/settings.json`) run on their own:
+
+| When | What runs | If it fails |
+|---|---|---|
+| Claude edits a `.py` file | `ruff` fixes and formats that file | Claude is told what it couldn't fix |
+| Claude pushes or opens a pull request | `scripts/check.py` | The push doesn't run |
+
+- Commits are never checked, so unfinished work can always be saved on its branch.
+- `/check` in Claude Code runs the same check whenever you want.
+- The hooks only see Claude's commands. A push from your own terminal isn't checked.
 
 ## The API
 
