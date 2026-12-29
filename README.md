@@ -178,6 +178,7 @@ it, nobody can decide.
 | `POST /approvals/{id}` with `{"decision": "approved"}` or `"rejected"` | staff | saves the decision, then continues the chat |
 | `GET /conversations/{id}` | the customer (`X-Customer-Id`) | saved messages, and `ready`, `answering` or `waiting_for_approval` |
 
+- `waiting_again` means the customer sees this decision, and the chat now waits for a decision on another refund.
 - A decision is final. If the reply says `not_told`, the decision is saved but the chat couldn't continue: send the same
   decision again.
 - The chat page locks its input while a refund waits. It asks for the conversation every 5 seconds and shows the answer.

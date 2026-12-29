@@ -47,6 +47,39 @@ def show_saved(saved: Conversation) -> None:
     st.session_state.status = saved.status
 
 
+def add_new_answers(saved: Conversation) -> bool:
+    """Add the answers to the last message that aren't on the page yet. True if there were any.
+
+    Adding keeps what is on the page and not saved: "Tools used" and the waiting text.
+    """
+
+    def since_last_question(messages: list[dict], key: str) -> list[str]:
+        start = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
+        return [m[key] for m in messages[start + 1 :]]
+
+    shown = since_last_question(st.session_state.messages, "content")
+    new = [text for text in since_last_question(saved.messages, "text") if text not in shown]
+    st.session_state.messages += [{"role": "assistant", "content": text, "reply": None} for text in new]
+    return bool(new)
+
+
+def check_after_error(customer_id: int) -> None:
+    """We may have stopped listening while the API went on, and it may now wait for a refund decision."""
+    if st.session_state.conversation_id is None:
+        return
+    s = get_settings()
+    try:
+        with make_client(s.api_url, s.page_timeout_seconds) as client:
+            saved = fetch_conversation(client, customer_id, st.session_state.conversation_id)
+    except ChatClientError as e:
+        log.warning("Couldn't check the conversation after an error: %s", e)
+        return
+    if saved.status != "ready":
+        show_saved(saved)
+    if saved.status == "waiting_for_approval":
+        st.rerun()  # the input is already on the page: draw it again, locked
+
+
 def open_page(customer_id: int) -> None:
     """A new session: continue the conversation in the URL (the page was refreshed), or start a new one."""
     conversation_id = st.query_params.get("conversation")
@@ -112,14 +145,14 @@ def wait_for_answer(customer_id: int) -> None:
             return
         start_new_conversation()
     else:
-        if saved.status in ("answering", status):
+        if saved.status == "answering":
             return  # nothing new
+        # A decision can be followed by the next refund: still waiting, but with a new answer.
+        new = add_new_answers(saved) if status == "waiting_for_approval" else False
+        if saved.status == status and not new:
+            return
         log.info("The conversation went from %s to %s", status, saved.status)
         if status == "waiting_for_approval":
-            # Only add the outcome, to keep what is on the page and not saved: "Tools used" and the waiting text.
-            st.session_state.messages.append(
-                {"role": "assistant", "content": saved.messages[-1]["text"], "reply": None}
-            )
             st.session_state.status = saved.status
         else:
             show_saved(saved)
@@ -189,6 +222,7 @@ if prompt := st.chat_input(
                 start_new_conversation()
             else:
                 st.session_state.messages.pop()  # not answered: let the user send it again
+                check_after_error(int(customer_id))
         else:
             reply = st.session_state.messages[-1]["reply"]
             log.debug("Replacing the streamed text with the final answer (%d chars)", len(reply.reply))

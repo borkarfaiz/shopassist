@@ -102,6 +102,11 @@ def refund_status(refund_id: int) -> Status:
     return status
 
 
+def refunds_requested_in(conversation_id: str) -> list[Refund]:
+    with get_session() as s:
+        return list(s.scalars(select(Refund).where(Refund.conversation_id == conversation_id).order_by(Refund.id)))
+
+
 def list_refunds(status: Status) -> list[Refund]:
     """Requests with this status, oldest first, with the order, customer and items staff need to decide."""
     with get_session() as s:

@@ -9,6 +9,8 @@ from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import SecretStr
 
+from shopassist.agents import AgentResult
+from shopassist.agents.base import Usage
 from shopassist.api import app, get_assistant
 from shopassist.chat_client import ChatClientError, fetch_conversation, stream_message
 from shopassist.config import get_settings
@@ -131,6 +133,13 @@ def test_the_same_decision_again_retries_telling_the_customer(client, waiting):
 
     assert decide(client, refund_id, "approved").json()["conversation"] == "answered"
     assert conversation(client, conversation_id).json()["status"] == "ready"
+
+
+def test_staff_see_that_the_chat_waits_for_another_refund(client, waiting, assistant, monkeypatch):
+    _, refund_id = waiting
+    paused = AgentResult("Waiting.", Usage(), waiting_for_approval=True)
+    monkeypatch.setattr(assistant, "continue_after_decision", lambda conversation_id: paused)
+    assert decide(client, refund_id, "approved").json()["conversation"] == "waiting_again"
 
 
 def test_unknown_request_and_invalid_decision(client, waiting):

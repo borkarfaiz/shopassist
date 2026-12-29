@@ -17,7 +17,8 @@ TIMEOUT_SECONDS = 540  # less than this hook's timeout in settings.json: a hook 
 
 # Text that only mentions a push, such as a commit message, must not count.
 QUOTED = re.compile(
-    r"""<<-?\s*(['"]?)(\w+)\1.*?^\s*\2\s*$   # bash heredoc
+    r"""<<-?\s*(['"]?)(\w+)\1(?P<rest>[^\n]*)\n.*?^\s*\2\s*$   # bash heredoc; the rest of its first line still runs
+    | (?<!\S)\#[^\n]*                       # comment
     | @'.*?^'@ | @".*?^"@                    # PowerShell here-string
     | '[^']*' | "(?:\\.|[^"\\])*"            # quoted text
     """,
@@ -25,16 +26,22 @@ QUOTED = re.compile(
 )
 SHARES_CODE = re.compile(
     r"""(?:^|[;&|(){}])\s*                   # where a command starts
-    (?:\w+=\S*\s+)*                          # VAR=value before it
-    (?: git(?:\.exe)?(?:\s+-[Cc]\s+\S+|\s+-\S+)*\s+push
+    (?: \w+=\S*\s+                           # VAR=value before it
+      | (?:then|do|else|if|elif|while|until|!|time|env|nohup|command|exec)\s+
+      | timeout(?:\s+-\S+)*(?:\s+\d\S*)+\s+ )*
+    (?: git(?:\.exe)?(?:\s+(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+|\s+-\S+)*\s+push
       | gh(?:\.exe)?\s+pr\s+(?:create|new) )(?![\w-])
     """,
     re.VERBOSE | re.MULTILINE,
 )
 
 
+def without_quoted(command: str) -> str:
+    return QUOTED.sub(lambda m: "QUOTED" + without_quoted(m["rest"] or ""), command)
+
+
 def shares_code(command: str) -> bool:
-    return bool(SHARES_CODE.search(QUOTED.sub("QUOTED", command)))
+    return bool(SHARES_CODE.search(without_quoted(command)))
 
 
 def main() -> int:

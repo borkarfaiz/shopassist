@@ -104,8 +104,9 @@ class DecisionIn(BaseModel):
 class DecisionOut(BaseModel):
     id: int
     status: Status
-    conversation: Literal["answered", "not_waiting", "not_told"] = Field(
-        description="answered: the customer's chat has the outcome. not_waiting: nothing to tell, e.g. it was already "
+    conversation: Literal["answered", "waiting_again", "not_waiting", "not_told"] = Field(
+        description="answered: the customer's chat has the outcome. waiting_again: it has the outcome, and now waits "
+        "for a decision on another refund. not_waiting: nothing to tell, e.g. it was already "
         "told. not_told: the decision is saved, but telling the customer failed. Send the same decision again"
     )
 
@@ -325,7 +326,8 @@ def decide(
 
     outcome = "answered"
     try:
-        assistant.continue_after_decision(conversation_id)
+        if assistant.continue_after_decision(conversation_id).waiting_for_approval:
+            outcome = "waiting_again"
     except NotWaitingForDecision:
         outcome = "not_waiting"
     except Exception as e:  # the decision is saved, so this isn't a failed request

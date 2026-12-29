@@ -166,6 +166,11 @@ def test_falls_back_to_keywords_in_the_documents_when_embedding_fails(monkeypatc
     assert "Refunds" in sections(data)
 
 
+def test_the_policy_text_says_the_chat_can_request_refunds():
+    [chat] = [c for c in load_chunks() if c.section == "What the ShopAssist chat can do"]
+    assert "can also request a refund" in chat.text and "issue refunds" not in chat.text
+
+
 def test_falls_back_to_keywords_when_policies_are_not_embedded_yet(monkeypatch):
     data = search(monkeypatch, RETURNS, query="express delivery cost")
     assert data["search_mode"] == "keyword"

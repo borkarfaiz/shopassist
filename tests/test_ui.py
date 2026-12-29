@@ -18,6 +18,11 @@ def page(monkeypatch):
     `url`: the query parameters it is opened with. `page.sent`: the conversation id each message was sent with.
     """
 
+    def offline(client, customer_id, conversation_id):
+        raise ChatClientError("Can't reach the API")
+
+    monkeypatch.setattr(chat_client, "fetch_conversation", offline)  # tests that need it replace it
+
     def open_page(*events, url: dict[str, str] | None = None) -> AppTest:
         def stream(client, customer_id, message, conversation_id=None):
             open_page.sent.append(conversation_id)
@@ -100,6 +105,41 @@ def test_waits_for_a_refund_decision_then_shows_the_answer(page, monkeypatch):
     assert not at.exception
     assert shown(at) == ["Yes", "Waiting for approval.", "Approved!"]
     assert not at.chat_input[0].disabled and not at.info
+
+
+def test_shows_the_first_of_two_decisions_while_the_second_waits(page, api):
+    yes, first = {"role": "user", "text": "Both"}, {"role": "assistant", "text": "First approved."}
+    api.saved = Conversation("waiting_for_approval", [yes])
+    reply = ChatReply("abc", "Waiting for approval.", [], 10, 5, waiting_for_approval=True)
+    at = page(("conversation", "abc"), ("done", reply))
+    at.chat_input[0].set_value("Both").run()
+
+    api.saved = Conversation("waiting_for_approval", [yes, first])
+    at.run()
+    at.run()  # and only once
+    assert not at.exception
+    assert shown(at) == ["Both", "Waiting for approval.", "First approved."]
+    assert at.chat_input[0].disabled
+
+    api.saved = Conversation("ready", [yes, first, {"role": "assistant", "text": "Second rejected."}])
+    at.run()
+    assert shown(at) == ["Both", "Waiting for approval.", "First approved.", "Second rejected."]
+    assert not at.chat_input[0].disabled
+
+
+@pytest.mark.parametrize("status", ["waiting_for_approval", "answering"])
+def test_a_lost_reply_still_leads_to_the_refund_decision(page, api, status):
+    api.saved = Conversation(status, [{"role": "user", "text": "Yes"}])
+    at = page(("conversation", "abc"), ChatClientError("Took too long."))
+    at.chat_input[0].set_value("Yes").run()
+    api.saved = Conversation("waiting_for_approval", [{"role": "user", "text": "Yes"}])
+    at.run()
+    assert not at.exception
+    assert shown(at) == ["Yes"] and at.chat_input[0].disabled and "refund" in at.info[0].value
+
+    api.saved = Conversation("ready", [{"role": "user", "text": "Yes"}, {"role": "assistant", "text": "Approved!"}])
+    at.run()
+    assert shown(at) == ["Yes", "Approved!"] and not at.chat_input[0].disabled
 
 
 # ---------------------------------------------------------------- after a refresh: a new session, the same URL

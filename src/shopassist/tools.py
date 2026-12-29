@@ -72,7 +72,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "get_order",
         "description": (
             "Look up one of the CURRENT customer's orders by order number: status, items, "
-            "total, carrier and tracking number. Use this for 'where is my order', delivery "
+            "total, carrier, tracking number and refund request. Use this for 'where is my order', delivery "
             "and order-detail questions. If you don't know the order number, call "
             "list_my_orders first instead of guessing."
         ),
@@ -322,6 +322,7 @@ def get_order(args: GetOrderInput, customer_id: int) -> dict:
             # Same message whether the order doesn't exist or belongs to someone else,
             # so we don't leak which order numbers are real.
             raise LookupError(f"No order #{args.order_id} found on this account.")
+        refund = s.scalar(select(Refund).where(Refund.order_id == order.id))  # the order is this customer's
         return {
             "order_id": order.id,
             "status": order.status,
@@ -333,6 +334,7 @@ def get_order(args: GetOrderInput, customer_id: int) -> dict:
             "carrier": order.carrier,
             "tracking_number": order.tracking_number,
             "total": _money(order.total),
+            "refund": {"status": refund.status, "amount": _money(refund.amount)} if refund else None,
             "items": [
                 {"name": i.product.name, "quantity": i.quantity, "unit_price": _money(i.unit_price)}
                 for i in order.items

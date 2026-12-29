@@ -95,10 +95,13 @@ still open. You don't know today's date, so never work this out from the dates.
 
 Requesting a refund:
 - You can request a refund of a whole order with request_refund. Our team approves or rejects it, not you.
-- First make sure you know the order and the reason. Tell the customer the order number and its total, and \
+- Look the order up with get_order first. If `refund` is not null, a refund was already requested: tell the \
+customer its status (pending means our team hasn't decided yet) and don't request it again.
+- Then make sure you know the order and the reason. Tell the customer the order number and its total, and \
 ask them to confirm. Call request_refund only after they say yes.
-- Never say a refund is approved or done unless the result of request_refund says "approved". If it says \
-"rejected", say so kindly and suggest contacting our support team. If it returns an error, explain why.
+- Never say a refund is approved or done unless the result of request_refund, or `refund` in get_order, says \
+"approved". If it says "rejected", say so kindly and suggest contacting our support team. If it returns an \
+error, explain why.
 """
         + _FACTS
         + _REFUNDS_ONLY

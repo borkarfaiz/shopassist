@@ -54,7 +54,8 @@ from shopassist.agents.base import (
 )
 from shopassist.config import get_settings
 from shopassist.locks import conversation_lock
-from shopassist.refunds import refund_status
+from shopassist.models import Refund
+from shopassist.refunds import refund_status, refunds_requested_in
 from shopassist.specialists import DEFAULT_SPECIALIST, SPECIALISTS, SUPERVISOR_PROMPT, parse_route
 from shopassist.tools import REFUND_TOOL, TOOLS, execute_refund_request, execute_tool
 
@@ -77,7 +78,7 @@ WAITING = (
     "Your refund request for order #{order_id} ({amount}) is with our team for approval. This chat is paused until "
     "they decide. For anything else, please start a new conversation."
 )
-# Used only if the model can't write the answer after a decision (e.g. a rate limit).
+# Used when the model didn't put a decision into words (a rate limit, a crash, or it asked for the next refund).
 DECIDED = {
     "approved": "Our team approved the refund for order #{order_id} ({amount}).",
     "rejected": "Our team did not approve the refund for order #{order_id}. "
@@ -221,7 +222,7 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
             turns = sum(isinstance(m, AIMessage) for m in messages[last_human:])
             if turns >= MAX_TURNS:
                 log.warning("Stopped after MAX_TURNS=%d model calls without a final answer", MAX_TURNS)
-                return {"messages": [AIMessage(content=GIVE_UP)]}
+                return {"messages": [AIMessage(content=_untold_decision(messages) or GIVE_UP)]}
             # The system prompt is added on every call and never saved, so prompt changes apply to old conversations.
             reply = _call(model_with_tools, [SystemMessage(specialist.prompt), *messages], f"{name} {turns + 1}")
             return {"messages": [reply]}
@@ -242,12 +243,7 @@ def build_graph(model: BaseChatModel, checkpointer: BaseCheckpointSaver):
                     saved = execute_refund_request(call["args"], state["customer_id"], conversation_id)
                     if not isinstance(saved, str):
                         # No result yet: the approval node adds it once a person has decided.
-                        refund = PendingRefund(
-                            refund_id=saved.id,
-                            order_id=saved.order_id,
-                            amount=f"${saved.amount:,.2f}",
-                            tool_call_id=call["id"],
-                        )
+                        refund = _pause_on(saved, call["id"])
                         continue
                     output, is_error = saved, True
             elif call["name"] in allowed:
@@ -328,20 +324,36 @@ class ShopAssistant:
         return self.graph.get_state(self._config(conversation_id)).values.get("customer_id")
 
     def messages(self, conversation_id: str) -> list[tuple[Literal["user", "assistant"], str]]:
-        """What the customer saw: their messages and the final answers, without tool calls and results."""
+        """What the customer saw: their messages and the final answers, without tool calls and results.
+
+        A refund decision that no answer has told them yet is shown as a fixed text.
+        """
         saved = self.graph.get_state(self._config(conversation_id)).values.get("messages", [])
-        return [
-            ("user", m.text) if isinstance(m, HumanMessage) else ("assistant", _text(m))
-            for m in saved
-            if isinstance(m, HumanMessage) or _is_answer(m)
-        ]
+        shown = []
+        for i, m in enumerate(saved):
+            if isinstance(m, HumanMessage):
+                shown.append(("user", m.text))
+            elif _is_answer(m):
+                shown.append(("assistant", _text(m)))
+            elif decision := _decision(m):
+                # An answer tells the decision right before it. An earlier one was followed by another refund request.
+                later = (_is_answer(n) for n in saved[i + 1 :] if _is_answer(n) or _decision(n))
+                if not next(later, False):
+                    shown.append(("assistant", _decided_text(decision)))
+        return shown
 
     def status(self, conversation_id: str) -> ConversationStatus:
         state = self.graph.get_state(self._config(conversation_id)).values
         if state.get("refund"):
             return "waiting_for_approval"
+        if _is_answer(state["messages"][-1]):
+            return "ready"
         # After a decision the pause is over a few seconds before the specialist has written its answer.
-        return "ready" if _is_answer(state["messages"][-1]) else "answering"
+        if _untold_decision(state["messages"]):
+            with conversation_lock(conversation_id) as nobody_is_answering:
+                if nobody_is_answering:  # the process died before the answer. messages() shows the decision
+                    return "ready"
+        return "answering"
 
     def forget(self, conversation_id: str) -> None:
         self.checkpointer.delete_thread(conversation_id)
@@ -372,12 +384,57 @@ class ShopAssistant:
             return self._continue(conversation_id)
 
     def _pending_refund(self, conversation_id: str) -> PendingRefund | None:
-        return self.graph.get_state(self._config(conversation_id)).values.get("refund")
+        """The refund this conversation is paused on. Call it while holding the lock: it may restore a lost pause."""
+        state = self.graph.get_state(self._config(conversation_id)).values
+        return state.get("refund") or self._restore_pause(conversation_id, state.get("messages", []))
+
+    def _restore_pause(self, conversation_id: str, messages: list[BaseMessage]) -> PendingRefund | None:
+        """If the process died after saving a refund request but before the graph saved its pause, pause now."""
+        unanswered = messages[-1].tool_calls if messages and isinstance(messages[-1], AIMessage) else []
+        calls = [c for c in unanswered if c["name"] == REFUND_TOOL["name"]]
+        if not calls:
+            return None
+        decided = {d["order_id"] for m in messages if (d := _decision(m))}
+        saved = next((r for r in refunds_requested_in(conversation_id) if r.order_id not in decided), None)
+        if saved is None:
+            return None
+        call = next((c for c in calls if str(c["args"].get("order_id")) == str(saved.order_id)), calls[0])
+        refund = _pause_on(saved, call["id"])
+        # Every other tool call needs a result too, and theirs were lost.
+        lost = json.dumps({"error": "Interrupted. Try again."})
+        results = [
+            ToolMessage(content=lost, tool_call_id=c["id"], name=c["name"], status="error")
+            for c in unanswered
+            if c["id"] != call["id"]
+        ]
+        log.warning("Conversation %s lost its pause, waiting for refund %s again", conversation_id, saved.id)
+        self.graph.update_state(
+            self._config(conversation_id), {"messages": results, "refund": refund}, as_node="tools"
+        )
+        return refund
+
+    def _tell_decision(self, conversation_id: str) -> dict:
+        """If the last decision has no answer yet, add a fixed text as the answer. Returns the state."""
+        config = self._config(conversation_id)
+        state = self.graph.get_state(config).values
+        messages = state["messages"]
+        if text := _untold_decision(messages):
+            decided = max(i for i, m in enumerate(messages) if _decision(m))
+            # Whatever the specialist started after it is unfinished, maybe a tool call without its result.
+            unfinished = [RemoveMessage(id=m.id) for m in messages[decided + 1 :]]
+            answer = AIMessage(content=text)
+            self.graph.update_state(config, {"messages": [*unfinished, answer]}, as_node=state["specialist"])
+        return self.graph.get_state(config).values
 
     def _continue(self, conversation_id: str) -> AgentResult:
         refund = self._pending_refund(conversation_id)
         if refund is None:
-            raise NotWaitingForDecision("This conversation isn't waiting for a refund decision.")
+            messages = self.graph.get_state(self._config(conversation_id)).values.get("messages", [])
+            if not _untold_decision(messages):
+                raise NotWaitingForDecision("This conversation isn't waiting for a refund decision.")
+            log.warning("Conversation %s stopped before the customer was told the decision", conversation_id)
+            state = self._tell_decision(conversation_id)
+            return self._result(state, len(state["messages"]) - 1, routing_usage=None)
         decision = refund_status(refund["refund_id"])
         if decision == "pending":
             raise NotWaitingForDecision(f"Refund request {refund['refund_id']} hasn't been decided yet.")
@@ -388,15 +445,14 @@ class ShopAssistant:
         try:
             state = self._run(Command(resume=decision), config, on_token=None)
         except Exception as e:
-            if self._pending_refund(conversation_id):
+            pending = self._pending_refund(conversation_id)
+            if pending and pending["refund_id"] == refund["refund_id"]:
                 raise  # never got past the pause: it can simply be continued again
             # The decision is in the conversation, but the model couldn't put it into words. Dropping the turn
             # (what a failed message does) would hide the outcome from the customer, so say it ourselves.
             log.warning("No answer from the model after the decision (%s), using a fixed text", type(e).__name__)
-            text = DECIDED[decision].format(**refund)
-            specialist = self.graph.get_state(config).values["specialist"]
-            self.graph.update_state(config, {"messages": [AIMessage(content=text)]}, as_node=specialist)
-            state = self.graph.get_state(config).values
+            # Paused on the next refund already? Then messages() shows this decision.
+            state = self.graph.get_state(config).values if pending else self._tell_decision(conversation_id)
         return self._result(state, before, routing_usage=None)
 
     def _answer(
@@ -485,9 +541,13 @@ class ShopAssistant:
         return state
 
     def _drop_unfinished_turn(self, conversation_id: str) -> None:
-        """After a failure (e.g. a rate limit), remove everything after the last answer so the customer can retry."""
+        """After a failure (e.g. a rate limit), remove everything after the last answer so the customer can retry.
+        Except a refund decision: that is final, so the customer has to hear it."""
         config = self._config(conversation_id)
         messages = self.graph.get_state(config).values.get("messages", [])
+        if _untold_decision(messages):
+            self._tell_decision(conversation_id)
+            return
         answered = [i for i, m in enumerate(messages) if _is_answer(m)]
         if not answered:
             self.forget(conversation_id)  # the first message failed: leave no empty conversation behind
@@ -503,6 +563,33 @@ class ShopAssistant:
 def _is_answer(message: BaseMessage) -> bool:
     """A final answer, as opposed to a request for tools."""
     return isinstance(message, AIMessage) and not message.tool_calls
+
+
+def _pause_on(saved: Refund, tool_call_id: str) -> PendingRefund:
+    return PendingRefund(
+        refund_id=saved.id, order_id=saved.order_id, amount=f"${saved.amount:,.2f}", tool_call_id=tool_call_id
+    )
+
+
+def _decision(message: BaseMessage) -> dict | None:
+    """What the approval node saved (order_id, amount, decision), or None for any other message."""
+    if isinstance(message, ToolMessage) and message.name == REFUND_TOOL["name"] and message.status != "error":
+        return json.loads(message.content)
+    return None
+
+
+def _decided_text(decision: dict) -> str:
+    return DECIDED[decision["decision"]].format(**decision)
+
+
+def _untold_decision(messages: list[BaseMessage]) -> str | None:
+    """The last refund decision as a fixed text, if no answer came after it."""
+    for m in reversed(messages):
+        if _is_answer(m):
+            return None
+        if decision := _decision(m):
+            return _decided_text(decision)
+    return None
 
 
 def _text(message: AIMessage) -> str:

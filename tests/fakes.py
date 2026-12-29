@@ -18,13 +18,13 @@ from shopassist.specialists import SUPERVISOR_PROMPT
 ORDER_ID = 9001  # far from the seeded order numbers
 
 
-def make_order(status="delivered", delivered_days_ago: int | None = 5, customer_id=1) -> None:
+def make_order(status="delivered", delivered_days_ago: int | None = 5, customer_id=1, order_id=ORDER_ID) -> None:
     now = datetime.now()
     delivered = None if delivered_days_ago is None else now - timedelta(days=delivered_days_ago)
     with get_session() as s:
         s.add(
             Order(
-                id=ORDER_ID,
+                id=order_id,
                 customer_id=customer_id,
                 status=status,
                 total=Decimal("109.00"),
@@ -51,7 +51,7 @@ def tool_call(name: str, args: dict, call_id: str = "call-1", text: str = "") ->
 
 
 class ScriptedModel(BaseChatModel):
-    """Returns `replies` in order (an Exception in the list is raised instead), and records what it was sent.
+    """Returns `replies` in order (an exception in the list is raised instead), and records what it was sent.
 
     The supervisor's calls have their own script, `routes`, so `replies` and `seen` hold only the
     specialists' calls. The last route repeats, so most tests don't have to mention routing.
@@ -80,7 +80,7 @@ class ScriptedModel(BaseChatModel):
             self.seen.append(list(messages))
             self.tools_offered.append([t["name"] for t in kwargs.get("tools", [])])
             reply = self.replies[0] if self.repeat_last and len(self.replies) == 1 else self.replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         # A fresh copy each time: LangGraph replaces a saved message that has the same id.
         return ChatResult(generations=[ChatGeneration(message=reply.model_copy(update={"id": None}))])
