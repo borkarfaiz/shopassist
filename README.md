@@ -5,12 +5,12 @@
 A multi-agent support assistant for an online store. It finds products by meaning, tracks orders, answers from the store's
 policies, and asks a person before any refund.
 
-**[Try the live demo](https://shopassist-qjc7.onrender.com)** · **[Watch the 2-minute video](docs/demo/shopassist-demo.mp4)**
+**[Try the live demo](https://shopassist-qjc7.onrender.com)** · 2-minute video below
 
 The demo runs on free servers that sleep when nobody uses them, so the first answer can take a minute or two. The store, its
 customers and its policies are fictional, and no real payments are made.
 
-[![A refund request waiting for a person's decision](docs/demo/poster.png)](docs/demo/shopassist-demo.mp4)
+https://github.com/user-attachments/assets/18367fe6-5e9b-4cf2-9db7-6c15e6f06f79
 
 ## Things to try
 
