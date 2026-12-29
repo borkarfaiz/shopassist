@@ -18,6 +18,8 @@ def use_test_database() -> None:
     if not url.database.endswith("_test"):
         url = url.set(database=f"{url.database}_test")
     os.environ["DATABASE_URL"] = url.render_as_string(hide_password=False)
+    # No message limit unless a test sets one: the API tests send many messages within a minute.
+    os.environ["MESSAGE_LIMIT_PER_MINUTE"] = os.environ["MESSAGE_LIMIT_PER_DAY"] = "0"
     get_settings.cache_clear()
 
 

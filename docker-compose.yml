@@ -17,7 +17,8 @@ services:
       POSTGRES_PASSWORD: shopassist
       POSTGRES_DB: shopassist
     ports:
-      - "5444:5432"   # not 5432 (a local Postgres may use it), and below 49152: Windows reserves ports above that
+      # This computer only. DATABASE_URL uses 127.0.0.1, not "localhost": Windows tries IPv6 first and waits 2 s.
+      - "127.0.0.1:5444:5432"   # not 5432 (a local Postgres may use it), and below 49152: Windows reserves ports above that
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

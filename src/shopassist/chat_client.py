@@ -103,6 +103,10 @@ def stream_message(
 
 
 def fetch_conversation(client: httpx.Client, customer_id: int, conversation_id: str) -> Conversation:
+    # The id comes from the page's address, which anyone can edit, and goes into a path: "../approvals" would
+    # make the page's server call another endpoint. Our ids are only letters and digits.
+    if not conversation_id.isalnum():
+        raise ChatClientError("This conversation no longer exists. Starting a new one.", conversation_lost=True)
     try:
         r = client.get(f"/conversations/{conversation_id}", headers={"X-Customer-Id": str(customer_id)})
     except httpx.TransportError:  # includes timeouts

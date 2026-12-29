@@ -90,6 +90,15 @@ class Refund(Base):
     order: Mapped[Order] = relationship()
 
 
+class MessageLog(Base):
+    """One row per chat message of the last day, for the message limit (limits.py). Only the time is kept."""
+
+    __tablename__ = "message_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
+
+
 class ProductEmbedding(Base):
     """A product's meaning as a vector, for search by meaning.
 

@@ -176,14 +176,14 @@ def test_the_url_holds_the_conversation_until_a_new_one_starts(page):
     assert "conversation" not in at.query_params
 
     at.chat_input[0].set_value("hello").run()
-    at.number_input[0].set_value(2).run()  # another customer
+    at.selectbox[0].set_value(2).run()  # another customer
     assert "conversation" not in at.query_params
 
 
 def test_a_refresh_brings_the_conversation_back(page, api):
     api.saved = Conversation("ready", [QUESTION, ANSWER])
     done = ("done", ChatReply("abc", "Tomorrow.", [], 10, 5))
-    at = page(("conversation", "abc"), done, url={"customer": "2", "conversation": "abc"})
+    at = page(("conversation", "abc"), done, url={"customer": "Priya Nair", "conversation": "abc"})
     assert not at.exception
     assert shown(at) == ["Where is #1042?", "It shipped."]
     assert not at.chat_input[0].disabled and not at.info

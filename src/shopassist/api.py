@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from shopassist.agents import AgentConfigError, AgentError, AgentResult
 from shopassist.config import get_settings
-from shopassist.db import get_session
+from shopassist.demo import DEMO_CUSTOMERS
 from shopassist.graph import (
     ConversationBusy,
     ConversationNotFound,
@@ -33,9 +33,10 @@ from shopassist.graph import (
     build_chat_model,
     postgres_checkpointer,
 )
+from shopassist.limits import MessageLimitReached, count_message
 from shopassist.logging_setup import setup_logging
-from shopassist.models import Customer
 from shopassist.refunds import RefundAlreadyDecided, Status, decide_refund, list_refunds
+from shopassist.seed import refresh_demo_dates
 
 # Uvicorn sets up only its own loggers (the access log), so switch ours on when the app loads.
 setup_logging()
@@ -127,12 +128,13 @@ def get_assistant() -> ShopAssistant:
 
 
 # ---------------------------------------------------------------- who is asking
-def current_customer_id(x_customer_id: Annotated[int, Header(description="DEV ONLY: stands in for login")]) -> int:
-    # DEV ONLY: this trusts a header that any client can set. Before going public, read the
-    # customer from a verified login token (JWT) instead. Planned for Phase 2.
-    with get_session() as s:
-        if s.get(Customer, x_customer_id) is None:
-            raise HTTPException(status_code=401, detail="Unknown customer")
+def current_customer_id(
+    x_customer_id: Annotated[int, Header(description="A demo customer: there is no login")],
+) -> int:
+    # This trusts a header that any client can set, so it only accepts the fictional demo accounts (demo.py).
+    # A store with real customers would read the customer from a verified login token (JWT). Planned for Phase 2.
+    if x_customer_id not in DEMO_CUSTOMERS:
+        raise HTTPException(status_code=401, detail="Unknown customer")
     return x_customer_id
 
 
@@ -158,6 +160,16 @@ def _conversation_id(request: ChatRequest, customer_id: int, assistant: ShopAssi
         # Same answer whether it doesn't exist or belongs to someone else.
         raise HTTPException(status_code=404, detail="Conversation not found")
     return request.conversation_id
+
+
+def _accept_message() -> None:
+    """For each new message, once we know it is this customer's to send and before the model is called."""
+    refresh_demo_dates()
+    try:
+        count_message()
+    except MessageLimitReached as e:
+        log.warning("Refused a message: %s", e)
+        raise HTTPException(status_code=429, detail=str(e), headers={"Retry-After": str(e.retry_after)}) from None
 
 
 def _http_error(e: Exception) -> HTTPException:
@@ -208,6 +220,7 @@ def chat(
 ) -> ChatResponse:
     """The whole answer in one response."""
     conversation_id = _conversation_id(request, customer_id, assistant)
+    _accept_message()
     try:
         result = assistant.chat(conversation_id, customer_id, request.message)
     except (ConversationNotFound, AgentError) as e:
@@ -229,6 +242,7 @@ def chat_stream(
     - `error` {status, detail, conversation_lost}: instead of `done`. The HTTP status was already sent as 200 by then
     """
     conversation_id = _conversation_id(request, customer_id, assistant)  # a wrong id is still a normal 404
+    _accept_message()  # and so is the message limit: 429
     events: queue.SimpleQueue[tuple[str, dict]] = queue.SimpleQueue()
 
     def send_token(text: str) -> None:

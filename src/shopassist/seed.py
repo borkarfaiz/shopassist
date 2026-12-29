@@ -1,25 +1,21 @@
 """Load deterministic demo data: customers, a product catalog, and orders.
 
 Run: uv run python -m shopassist.seed   (safe to re-run; it wipes and reloads)
+
+Order dates count back from today. refresh_demo_dates() keeps them that way on a demo that stays up for weeks.
 """
 
+import logging
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 
 from shopassist.db import get_session
+from shopassist.demo import CUSTOMERS, DEMO_CUSTOMERS
 from shopassist.logging_setup import setup_logging
 from shopassist.models import Customer, Order, OrderItem, Product
-
-CUSTOMERS = [
-    (1, "Aarav Sharma", "aarav@example.com"),
-    (2, "Priya Nair", "priya@example.com"),
-    (3, "Daniel Kim", "daniel@example.com"),
-    (4, "Sofia Rossi", "sofia@example.com"),
-    (5, "Liam O'Brien", "liam@example.com"),
-]
 
 # (sku, name, category, description, price, stock)
 PRODUCTS = [
@@ -185,8 +181,13 @@ PRODUCTS = [
     ),
 ]
 
+log = logging.getLogger("shopassist.seed")  # not __name__: run with `python -m`, that is "__main__"
+
 CARRIERS = ["BlueDart", "Delhivery", "UPS", "FedEx"]
-NOW = datetime(2026, 12, 9, 12, 0)
+# The order in transit is always this old. refresh_demo_dates() measures how far the data has aged by it.
+ANCHOR_ORDER, ANCHOR_AGE_DAYS = 1042, 2
+# How old an order must be at least, so that it wasn't shipped or delivered in the future.
+MIN_AGE_DAYS = {"shipped": 1, "delivered": 7, "returned": 7}
 
 
 def _make_order(
@@ -198,7 +199,7 @@ def _make_order(
     product_ids: list[int],
     prices: dict[int, Decimal],
 ) -> Order:
-    created = NOW - timedelta(days=days_ago)
+    created = datetime.now() - timedelta(days=max(days_ago, MIN_AGE_DAYS.get(status, 0)))
     order = Order(id=order_id, customer_id=customer_id, status=status, total=Decimal("0"), created_at=created)
     total = Decimal("0")
     for pid in product_ids:
@@ -239,7 +240,7 @@ def seed() -> None:
 
         orders: list[Order] = []
         # Hand-picked orders used in demos, the README and tests.
-        orders.append(_make_order(rng, 1042, 1, "shipped", 2, [1, 4], prices))  # in transit
+        orders.append(_make_order(rng, ANCHOR_ORDER, 1, "shipped", ANCHOR_AGE_DAYS, [1, 4], prices))  # in transit
         orders.append(_make_order(rng, 1043, 1, "delivered", 20, [8], prices))  # delivered
         orders.append(_make_order(rng, 1044, 1, "placed", 0, [6], prices))  # cancellable
         orders.append(_make_order(rng, 1050, 2, "delivered", 10, [19], prices))  # NOT customer 1's
@@ -267,6 +268,34 @@ def seed() -> None:
         s.add_all(orders)
 
     print(f"Seeded {len(CUSTOMERS)} customers, {len(PRODUCTS)} products, {len(orders)} orders.")
+
+
+def refresh_demo_dates() -> int:
+    """Move the demo customers' orders forward, so they are as old today as when they were seeded.
+
+    Without this, a month after seeding nothing is inside the return window any more. Unlike seed(), it deletes
+    nothing. Returns how many days the orders moved: 0 on all but the first call of a day.
+    """
+    with get_session() as s:
+        # FOR UPDATE: of two callers at once, the second waits, then sees the new date and moves nothing.
+        placed = s.scalar(select(Order.created_at).where(Order.id == ANCHOR_ORDER).with_for_update())
+        if placed is None:
+            return 0
+        days = (date.today() - placed.date()).days - ANCHOR_AGE_DAYS
+        if days <= 0:
+            return 0
+        step = timedelta(days=days)
+        s.execute(
+            update(Order)
+            .where(Order.customer_id.in_(DEMO_CUSTOMERS))
+            .values(
+                created_at=Order.created_at + step,
+                shipped_at=Order.shipped_at + step,  # empty stays empty
+                delivered_at=Order.delivered_at + step,
+            )
+        )
+    log.info("Moved the demo orders %d day(s) forward", days)
+    return days
 
 
 if __name__ == "__main__":

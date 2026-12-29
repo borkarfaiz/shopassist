@@ -24,6 +24,7 @@ from shopassist.chat_client import (
     stream_message,
 )
 from shopassist.config import get_settings
+from shopassist.demo import DEMO_CUSTOMERS
 from shopassist.logging_setup import setup_logging
 
 setup_logging()  # runs again on every re-run, which is harmless: only the first call adds the printer
@@ -162,18 +163,19 @@ def wait_for_answer(customer_id: int) -> None:
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("ShopAssist")
-    customer_id = st.number_input(
-        "Customer ID",
-        min_value=1,
-        step=1,
+    customer_id = st.selectbox(
+        "Demo customer",
+        list(DEMO_CUSTOMERS),
+        format_func=DEMO_CUSTOMERS.get,
         key="customer",
-        bind="query-params",  # Streamlit keeps it in the URL (?customer=2), except the default, 1
-        help="DEV ONLY: stands in for a login. Seeded customers are 1 and 2.",
+        bind="query-params",  # Streamlit keeps it in the URL (?customer=Priya+Nair), except the first one
+        help="There is no login: pick a fictional customer. Each has their own orders.",
         on_change=start_new_conversation,  # a conversation belongs to one customer
     )
     st.button("New conversation", on_click=start_new_conversation, width="stretch")
-    st.caption(f"API: {get_settings().api_url}")
-    st.caption("Try: *Where is my order #1042?* · *Wireless headphones under $100* · *Can I return opened earbuds?*")
+    st.caption(
+        "Try: *Where are my recent orders?* · *Wireless headphones under $100* · *Can I return opened earbuds?*"
+    )
 
 # ---------------------------------------------------------------- chat
 st.title("🛒 ShopAssist")

@@ -7,7 +7,7 @@ An AI customer-support and shopping assistant for an online store, built with Ge
 ## Quickstart
 
 ```powershell
-docker compose up -d db               # Postgres 16 + pgvector on localhost:5444
+docker compose up -d db               # Postgres 16 + pgvector on 127.0.0.1:5444
 uv sync                               # install dependencies
 copy .env.example .env                # then put your GEMINI_API_KEY in .env
 uv run alembic upgrade head           # create tables
@@ -27,8 +27,8 @@ With `.env` filled in, one command starts the database, applies the migrations, 
 docker compose up -d --build
 ```
 
-The page is at http://localhost:8501 and the API at http://127.0.0.1:8000/docs, open to this computer only. A new database
-is empty, so load the demo data once:
+The page is at http://localhost:8501 and the API at http://127.0.0.1:8000/docs, open to this computer only, like the
+database. A new database is empty, so load the demo data once:
 
 ```powershell
 docker compose run --rm api python -m shopassist.seed
@@ -83,7 +83,8 @@ conversation.
   (`locks.py`), so it works across API processes and the CLI, and is released if a process crashes.
 - One model call may take `MODEL_TIMEOUT_SECONDS` (30). The chat page gives up after `PAGE_TIMEOUT_SECONDS` (120) in which
   nothing arrives; the VS Code configuration raises that to an hour so you can pause at breakpoints.
-- `X-Customer-Id` is a **development stand-in for login**: any client can set it. It will be replaced by a verified token.
+- `X-Customer-Id` is a **stand-in for login**: any client can set it, so it only accepts the fictional demo customers
+  (`demo.py`). Real customers would need a verified token.
 - Conversations are saved in Postgres (LangGraph checkpointer), so they survive an API restart.
 
 ### Streaming
@@ -121,16 +122,27 @@ A small Streamlit page in the browser that calls the API above. Start the API fi
 uv run streamlit run src/shopassist/ui.py
 ```
 
-It opens http://localhost:8501. Pick a customer in the sidebar (1 or 2; a dev stand-in for login), then chat. Under each
+It opens http://localhost:8501. Pick a demo customer in the sidebar (there is no login), then chat. Under each
 answer, **Tools used** shows which tools the agent called, with what input, and how many tokens it took.
 
-The customer and the conversation id are kept in the URL (`?customer=2&conversation=...`), so refreshing the page brings the
+The customer and the conversation id are kept in the URL (`?customer=Priya+Nair&conversation=...`), so refreshing the page brings the
 chat back, also while a refund waits or an answer is still being written. The API checks the owner every time, so someone
 else's id shows nothing. **Tools used** isn't saved, so it is gone after a refresh.
 
 The page is thin on purpose: it only calls `/chat/stream` (through `chat_client.py`) and has no agent or database code, so it
 stays the same when the backend changes. In VS Code, the **API + chat page** launch configuration starts both in the
 debugger. Set `API_URL` in `.env` if the API runs somewhere other than http://127.0.0.1:8000.
+
+## Leaving the demo open to anyone
+
+| Risk | What guards against it |
+|---|---|
+| A visitor acts as some other customer | Only the five fictional demo customers are accepted. Any visitor can be any of them |
+| Visitors use up the model's quota, or a paid key's money | `MESSAGE_LIMIT_PER_MINUTE` (4) and `MESSAGE_LIMIT_PER_DAY` (200); then `429` with `Retry-After`. 0 = no limit |
+| The demo orders age out of the 45-day return window | Order dates count back from the day of seeding, and each new message moves them forward (`refresh_demo_dates`) |
+
+The message limit is one limit for everyone together, so one visitor can use it up for the others. It is counted in
+Postgres, so a restart doesn't reset it.
 
 ## Choosing the model
 

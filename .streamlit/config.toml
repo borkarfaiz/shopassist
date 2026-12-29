@@ -1,7 +1,12 @@
 [server]
-# Only this computer can open the page. Without this, anyone on your network could, and pick any customer ID.
+# Only this computer can open the page. Docker and a host override this.
 address = "localhost"
 
 [browser]
 # Don't send usage statistics to Streamlit.
 gatherUsageStats = false
+
+[client]
+# For visitors: no "Deploy" button or developer menu, and no traceback with our file paths if the page breaks.
+toolbarMode = "minimal"
+showErrorDetails = "type"

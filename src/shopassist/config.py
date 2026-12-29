@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+psycopg://shopassist:shopassist@localhost:5444/shopassist"
+    database_url: str = "postgresql+psycopg://shopassist:shopassist@127.0.0.1:5444/shopassist"
     sql_echo: bool = False  # print every SQL query to the console (handy while learning/debugging)
     # How much ShopAssist logs. INFO: each step (model calls, tools, search). DEBUG: also message text and tool output.
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     api_url: str = "http://127.0.0.1:8000"
     # How long the page waits while nothing arrives. VS Code's launch.json raises it, so you can pause at a breakpoint.
     page_timeout_seconds: float = 120
+
+    # The most chat messages the API accepts, from everyone together. One message makes several model calls,
+    # and Gemini's free tier allows 15 calls a minute. 0 = no limit.
+    message_limit_per_minute: int = Field(default=4, ge=0)
+    message_limit_per_day: int = Field(default=200, ge=0)
 
     # Needed to approve or reject refunds (header X-Staff-Key). Unset = nobody can.
     staff_key: SecretStr | None = None

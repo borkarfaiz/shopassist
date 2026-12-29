@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from shopassist.agents import AgentError
 from shopassist.api import app, get_assistant
-from shopassist.chat_client import ChatClientError, ChatReply, make_client, stream_message
+from shopassist.chat_client import ChatClientError, ChatReply, fetch_conversation, make_client, stream_message
 from shopassist.graph import ShopAssistant
 from tests.fakes import ScriptedModel, answer, tool_call
 
@@ -130,3 +130,14 @@ def test_api_not_running():
 def test_the_page_timeout_can_be_changed():
     # The VS Code config raises it, so a breakpoint in the API doesn't make the page give up.
     assert make_client("http://127.0.0.1:8000", timeout=3600).timeout.read == 3600
+
+
+@pytest.mark.parametrize("conversation_id", ["..", "../approvals", "a/../../docs", "abc?x=1", ""])
+def test_a_crafted_conversation_id_never_reaches_the_api(conversation_id):
+    def handler(request):
+        raise AssertionError(f"Requested {request.url}")
+
+    client = httpx.Client(base_url="http://api", transport=httpx.MockTransport(handler))
+    with pytest.raises(ChatClientError) as e:
+        fetch_conversation(client, 1, conversation_id)
+    assert e.value.conversation_lost
