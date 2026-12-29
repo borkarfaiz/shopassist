@@ -1,0 +1,50 @@
+# The two services on Render's free plan (a "Blueprint"). The database is on Neon.
+# Both run the image from the Dockerfile. A push to main is deployed once the GitHub Actions checks pass.
+services:
+  - type: web
+    name: shopassist-api
+    runtime: docker
+    plan: free
+    region: singapore          # keep this next to the database: every message makes many queries
+    branch: main
+    autoDeployTrigger: checksPass
+    dockerCommand: python -m shopassist.serve
+    healthCheckPath: /health
+    envVars:
+      # sync: false = a secret. Render asks for it once, and it is never in this file.
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: STAFF_KEY         # Render makes a long random one; read it in the dashboard
+        generateValue: true
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_THINKING_LEVEL
+        value: medium
+      - key: MESSAGE_LIMIT_PER_MINUTE
+        value: "4"
+      - key: MESSAGE_LIMIT_PER_DAY
+        value: "200"
+
+  - type: web
+    name: shopassist
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    autoDeployTrigger: checksPass
+    dockerCommand: streamlit run src/shopassist/ui.py --server.address 0.0.0.0 --server.port 10000 --server.headless true
+    healthCheckPath: /_stcore/health
+    envVars:
+      # The API's public address: free services can't receive private traffic.
+      - key: API_URL
+        fromService:
+          type: web
+          name: shopassist-api
+          envVarKey: RENDER_EXTERNAL_URL
+      # A sleeping free API needs one to two minutes to start, on top of the answer itself.
+      - key: PAGE_TIMEOUT_SECONDS
+        value: "240"

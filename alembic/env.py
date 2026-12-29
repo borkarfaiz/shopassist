@@ -18,7 +18,7 @@ if config.config_file_name is not None:
 from shopassist.config import get_settings  # noqa: E402
 from shopassist.models import Base  # noqa: E402
 
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))  # % is special in .ini files
 target_metadata = Base.metadata
 
 

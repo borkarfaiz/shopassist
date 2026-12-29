@@ -144,6 +144,32 @@ debugger. Set `API_URL` in `.env` if the API runs somewhere other than http://12
 The message limit is one limit for everyone together, so one visitor can use it up for the others. It is counted in
 Postgres, so a restart doesn't reset it.
 
+## Deploying it for free
+
+Two free web services on Render (the API and the chat page, `render.yaml`) and a free Postgres on Neon.
+
+| Step | What to do |
+|---|---|
+| 1. Database | On Neon, create a project with Postgres 16 in **Singapore** (the region in `render.yaml`). Under **Connect**, turn **Connection pooling off** and copy the address |
+| 2. Fill it | Put `DATABASE_URL=<that address>` in a file named `.env.hosted` (git ignores it), then run the commands below |
+| 3. Services | On Render: **New > Blueprint**, pick this repository, and paste the database address and your Gemini key |
+| 4. Staff key | Render generates `STAFF_KEY`. Read it under the API's **Environment** |
+
+```powershell
+uv run --env-file .env.hosted alembic upgrade head
+uv run --env-file .env.hosted python -m shopassist.seed
+uv run --env-file .env.hosted python -m shopassist.embed_products
+uv run --env-file .env.hosted python -m shopassist.embed_policies
+```
+
+- Running `seed` again resets the online demo: it deletes all refund requests, which otherwise block their order for later
+  visitors.
+- GitHub Actions runs `scripts/check.py` on every push. Render deploys `main` only if it passes.
+- The API brings the tables up to date when it starts (`serve.py`): the free plan has no separate step for it.
+- Free services sleep after 15 minutes without visitors. With Render's limits simulated in Docker (0.1 CPU), the page took
+  about half a minute to wake and the API a bit over a minute. Opening the page already wakes the API.
+- A pooled database address is refused: the lock per conversation needs one connection that stays the same.
+
 ## Choosing the model
 
 Set `LLM_PROVIDER` in `.env`:

@@ -22,6 +22,7 @@ def page(monkeypatch):
         raise ChatClientError("Can't reach the API")
 
     monkeypatch.setattr(chat_client, "fetch_conversation", offline)  # tests that need it replace it
+    monkeypatch.setattr(chat_client, "wake_api", lambda api_url, timeout: None)
 
     def open_page(*events, url: dict[str, str] | None = None) -> AppTest:
         def stream(client, customer_id, message, conversation_id=None):

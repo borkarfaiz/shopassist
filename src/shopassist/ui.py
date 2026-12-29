@@ -22,6 +22,7 @@ from shopassist.chat_client import (
     fetch_conversation,
     make_client,
     stream_message,
+    wake_api,
 )
 from shopassist.config import get_settings
 from shopassist.demo import DEMO_CUSTOMERS
@@ -181,6 +182,7 @@ with st.sidebar:
 st.title("🛒 ShopAssist")
 
 if "status" not in st.session_state:
+    wake_api(get_settings().api_url, get_settings().page_timeout_seconds)
     open_page(int(customer_id))
 
 log.debug(

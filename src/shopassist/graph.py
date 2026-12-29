@@ -24,7 +24,6 @@ import time
 from collections.abc import Callable
 from typing import Literal, TypedDict
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -35,7 +34,6 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import Runnable, RunnableConfig
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -129,9 +127,14 @@ class ShopState(MessagesState):
 
 # ---------------------------------------------------------------- the model
 def build_chat_model() -> BaseChatModel:
-    """LangChain's chat models do the format translation our GeminiAgent/AnthropicAgent did by hand."""
+    """LangChain's chat models do the format translation our GeminiAgent/AnthropicAgent did by hand.
+
+    Imported only when chosen: a provider's library is slow to load, which counts on a small host.
+    """
     s = get_settings()
     if s.llm_provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+
         return ChatAnthropic(
             model=s.anthropic_model,
             api_key=require_key(s.anthropic_api_key, "ANTHROPIC_API_KEY"),
@@ -140,6 +143,8 @@ def build_chat_model() -> BaseChatModel:
             timeout=s.model_timeout_seconds,
             max_retries=2,
         )
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
     return ChatGoogleGenerativeAI(
         model=s.gemini_model,
         google_api_key=require_key(s.gemini_api_key, "GEMINI_API_KEY"),
@@ -604,7 +609,9 @@ def postgres_checkpointer() -> PostgresSaver:
     """Conversation memory in our own Postgres database (its own tables, created by setup())."""
     url = get_settings().database_url.replace("postgresql+psycopg://", "postgresql://")  # SQLAlchemy URL -> plain
     # These connection settings are what PostgresSaver requires.
-    pool = ConnectionPool(url, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}, open=True)
+    kwargs = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}
+    # check: test a connection before using it. A hosted database that went to sleep has closed them all.
+    pool = ConnectionPool(url, kwargs=kwargs, check=ConnectionPool.check_connection, open=True)
     checkpointer = PostgresSaver(pool)
     checkpointer.setup()  # creates the checkpoint tables if they don't exist yet; safe to run every time
     return checkpointer

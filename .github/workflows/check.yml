@@ -1,0 +1,30 @@
+# Runs the same checks as `uv run python scripts/check.py` on every push. No keys: the tests never call a real model.
+name: Check
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: shopassist
+          POSTGRES_PASSWORD: shopassist
+          POSTGRES_DB: shopassist
+        ports:
+          - 5444:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U shopassist -d shopassist"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install uv==0.13.13   # the same version as in the Dockerfile
+      - run: uv sync --locked --python 3.12
+      - run: uv run --no-sync python scripts/check.py

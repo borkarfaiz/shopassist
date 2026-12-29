@@ -1,14 +1,16 @@
+import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     """App settings, read from environment variables or a local .env file."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # hide_input_in_errors: a rejected DATABASE_URL would otherwise print its password in the log.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     database_url: str = "postgresql+psycopg://shopassist:shopassist@127.0.0.1:5444/shopassist"
     sql_echo: bool = False  # print every SQL query to the console (handy while learning/debugging)
@@ -44,6 +46,15 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-opus-5-5"
     anthropic_effort: str = "medium"  # low | medium | high | xhigh | max
+
+    @field_validator("database_url")
+    @classmethod
+    def _accept_a_hosts_address(cls, url: str) -> str:
+        """Take the address as Neon and others show it, without the name of our driver (psycopg 3)."""
+        if "-pooler." in url:
+            # A pooler hands each query to any connection, but locks.py needs its lock to stay on one.
+            raise ValueError('use the direct address, not the pooled one (on Neon: turn off "Connection pooling")')
+        return re.sub(r"^postgres(ql)?://", "postgresql+psycopg://", url)
 
 
 @lru_cache

@@ -6,6 +6,7 @@ and keeps the conversation, so the page stays the same when the backend changes 
 
 import json
 import logging
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -46,6 +47,20 @@ class Conversation:
 def make_client(api_url: str, timeout: float) -> httpx.Client:
     """timeout: the longest silence to accept, in seconds. While text keeps arriving, an answer may take longer."""
     return httpx.Client(base_url=api_url, timeout=timeout)
+
+
+def wake_api(api_url: str, timeout: float) -> None:
+    """Call the API in the background, without waiting. A free host stops it when nobody uses it, and starting takes
+    a minute or more: this way it starts when the page opens, not when the visitor sends the first message."""
+
+    def call() -> None:
+        try:
+            with make_client(api_url, timeout) as client:
+                client.get("/health")
+        except httpx.HTTPError as e:
+            log.info("The API isn't up yet: %s", type(e).__name__)
+
+    threading.Thread(target=call, name="wake-api", daemon=True).start()
 
 
 def stream_message(
