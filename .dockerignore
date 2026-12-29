@@ -1,0 +1,12 @@
+# Ignore everything, then let in only what the Dockerfile copies. A new secret file can't slip into the image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!alembic.ini
+!.streamlit/config.toml
+!alembic
+!docs/policies
+!src
+**/__pycache__
+**/*.pyc

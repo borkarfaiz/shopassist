@@ -42,7 +42,7 @@ def migrated_test_database():
             if not conn.scalar(text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}):
                 conn.execute(text(f'CREATE DATABASE "{name}"'))
     except OperationalError as error:
-        pytest.exit(f"The tests need Postgres. Start it with: docker compose up -d\n{error.orig}", returncode=1)
+        pytest.exit(f"The tests need Postgres. Start it with: docker compose up -d db\n{error.orig}", returncode=1)
     finally:
         server.dispose()
 

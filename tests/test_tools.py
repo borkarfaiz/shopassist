@@ -1,4 +1,4 @@
-"""Tool tests. These need the seeded Postgres (docker compose up -d && seed)."""
+"""Tool tests. These need the seeded Postgres (docker compose up -d db && seed)."""
 
 import json
 from datetime import date

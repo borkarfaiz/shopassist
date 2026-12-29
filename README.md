@@ -7,7 +7,7 @@ An AI customer-support and shopping assistant for an online store, built with Ge
 ## Quickstart
 
 ```powershell
-docker compose up -d                  # Postgres 16 + pgvector on localhost:5444
+docker compose up -d db               # Postgres 16 + pgvector on localhost:5444
 uv sync                               # install dependencies
 copy .env.example .env                # then put your GEMINI_API_KEY in .env
 uv run alembic upgrade head           # create tables
@@ -19,13 +19,34 @@ uv run python -m shopassist.cli --customer 1
 
 Try: *"Where is my order #1042?"*, *"Show me wireless headphones under $150"* or *"Can I return opened headphones?"*.
 
+### Everything in Docker
+
+With `.env` filled in, one command starts the database, applies the migrations, then starts the API and the chat page:
+
+```powershell
+docker compose up -d --build
+```
+
+The page is at http://localhost:8501 and the API at http://127.0.0.1:8000/docs, open to this computer only. A new database
+is empty, so load the demo data once:
+
+```powershell
+docker compose run --rm api python -m shopassist.seed
+docker compose run --rm api python -m shopassist.embed_products
+docker compose run --rm api python -m shopassist.embed_policies
+```
+
+- `--build` rebuilds the image after you change code. Without it, the old code runs.
+- `docker compose logs -f api ui` follows the logs. `docker compose stop api ui` frees ports 8000 and 8501 again, to run
+  them on your computer as below.
+
 ### Resetting the data
 
 | Goal | Commands |
 |---|---|
 | Reset demo products, customers and orders (also deletes refund requests) | `uv run python -m shopassist.seed` (vectors are kept: they live in separate tables) |
 | Rebuild all vectors from scratch | `docker compose exec db psql -U shopassist -d shopassist -c "TRUNCATE product_embeddings, policy_chunks"`, then `embed_products` and `embed_policies` |
-| Start completely fresh | `docker compose down -v` (deletes the database volume), then every Quickstart step from `docker compose up -d` |
+| Start completely fresh | `docker compose down -v` (deletes the database volume), then every Quickstart step from `docker compose up -d db` |
 
 The tests never touch this database. They use their own, `shopassist_test`, which they create and migrate themselves.
 

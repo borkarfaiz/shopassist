@@ -1,4 +1,14 @@
-﻿services:
+﻿# `docker compose up -d --build` starts everything: database, migrations, API, chat page.
+# Only the database (to run the app on your computer as before): `docker compose up -d db`
+x-app: &app
+  build: .
+  image: shopassist
+  env_file: .env          # your keys and settings, read when the container starts, never built into the image
+  environment: &app-env
+    # Inside Docker the database is called "db" and listens on 5432; .env has the address your computer uses.
+    DATABASE_URL: postgresql+psycopg://shopassist:shopassist@db:5432/shopassist
+
+services:
   db:
     # Postgres 16 with the pgvector extension pre-installed (used for RAG on day 2)
     image: pgvector/pgvector:pg16
@@ -11,10 +21,43 @@
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U shopassist"]
+      # -h 127.0.0.1: on the very first start Postgres runs a temporary server that other containers can't reach
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U shopassist -d shopassist"]
       interval: 2s
       timeout: 3s
       retries: 20
+
+  migrate:                # creates or updates the tables, then exits
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"   # this computer only
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ui:
+    <<: *app
+    command: ["streamlit", "run", "src/shopassist/ui.py", "--server.address", "0.0.0.0", "--server.headless", "true"]
+    environment:
+      <<: *app-env
+      API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8501:8501"   # this computer only: the page lets anyone pick any customer
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   pgdata:

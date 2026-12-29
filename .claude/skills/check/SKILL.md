@@ -12,4 +12,4 @@ uv run --no-sync python scripts/check.py
 - If it passes, say so in one line with the number of tests.
 - If it fails, show what failed and explain the likely cause. Don't fix anything until the user agrees, and never change or
   skip a test only to make it pass.
-- If Postgres isn't running, say so and suggest `docker compose up -d`.
+- If Postgres isn't running, say so and suggest `docker compose up -d db`.

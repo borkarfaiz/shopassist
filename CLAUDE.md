@@ -5,7 +5,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 
 ## Commands (PowerShell, run from repo root)
 - Install deps: `uv sync`
-- Start Postgres: `docker compose up -d`
+- Start Postgres: `docker compose up -d db`
+- Everything in Docker (db, migrations, API, chat page): `docker compose up -d --build`
 - Migrate: `uv run alembic upgrade head`
 - New migration: `uv run alembic revision --autogenerate -m "<msg>"` (review the generated file before applying)
 - Seed demo data: `uv run python -m shopassist.seed`
