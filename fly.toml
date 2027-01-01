@@ -1,0 +1,35 @@
+# The chat page on Fly.io, always on. The API stays on Render (render.yaml) and the database on Neon.
+# Deploy: fly deploy --ha=false     (without that flag, Fly.io starts two machines and charges for both)
+app = "shopassist-demo"     # also the address, https://<app>.fly.dev: pick another name if it's taken
+primary_region = "sin"      # Singapore, like the API
+
+[build]
+  dockerfile = "Dockerfile"
+
+[processes]
+  app = "streamlit run src/shopassist/ui.py --server.address 0.0.0.0 --server.port 8501 --server.headless true"
+
+# No secrets here, and none are needed: the page only calls the API.
+[env]
+  API_URL = "https://shopassist-api-usjw.onrender.com"
+  PAGE_TIMEOUT_SECONDS = "240"    # the API sleeps on Render's free plan and needs a minute or more to start
+
+[http_service]
+  processes = ["app"]
+  internal_port = 8501
+  force_https = true
+  # Always on: a visitor's first click must open the page, not wake it up.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/_stcore/health"
+    grace_period = "30s"
+    interval = "30s"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

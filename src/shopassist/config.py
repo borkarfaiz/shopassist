@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # Where the Streamlit page (ui.py) finds the API.
     api_url: str = "http://127.0.0.1:8000"
-    # How long the page waits while nothing arrives. VS Code's launch.json raises it, so you can pause at a breakpoint.
+    # How long the page waits while nothing arrives, and how long for a sleeping API to wake up.
+    # VS Code's launch.json raises it, so you can pause at a breakpoint.
     page_timeout_seconds: float = 120
 
     # The most chat messages the API accepts, from everyone together. One message makes several model calls,

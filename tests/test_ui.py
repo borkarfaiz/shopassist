@@ -22,7 +22,8 @@ def page(monkeypatch):
         raise ChatClientError("Can't reach the API")
 
     monkeypatch.setattr(chat_client, "fetch_conversation", offline)  # tests that need it replace it
-    monkeypatch.setattr(chat_client, "wake_api", lambda api_url, timeout: None)
+    monkeypatch.setattr(chat_client, "wake_api", lambda api_url, give_up_after: None)
+    monkeypatch.setattr(chat_client, "api_awake", lambda client: True)
 
     def open_page(*events, url: dict[str, str] | None = None) -> AppTest:
         def stream(client, customer_id, message, conversation_id=None):
@@ -67,6 +68,30 @@ def test_after_a_timeout_the_next_message_continues_the_same_conversation(page):
 
     at.chat_input[0].set_value("Where is #1042?").run()
     assert page.sent == [None, "abc"]
+
+
+def test_a_sleeping_api_is_woken_before_the_message_is_sent(page, monkeypatch):
+    happened = []
+    monkeypatch.setattr(chat_client, "api_awake", lambda client: False)
+    monkeypatch.setattr(chat_client, "wait_until_awake", lambda client, give_up_after: happened.append(page.sent[:]))
+    at = page(("conversation", "abc"), ("done", ChatReply("abc", "Hi!", [], 10, 5)))
+    at.chat_input[0].set_value("hello").run()
+    assert not at.exception
+    assert happened == [[]] and page.sent == [None]  # waited while nothing was sent, then sent it once
+    assert shown(at) == ["hello", "Hi!"]
+
+
+def test_an_api_that_stays_asleep_gives_a_clear_error_and_keeps_the_page_usable(page, monkeypatch):
+    def stays_asleep(client, give_up_after):
+        raise ChatClientError("The demo server didn't wake up.")
+
+    monkeypatch.setattr(chat_client, "api_awake", lambda client: False)
+    monkeypatch.setattr(chat_client, "wait_until_awake", stays_asleep)
+    at = page()
+    at.chat_input[0].set_value("hello").run()
+    assert not at.exception
+    assert [e.value for e in at.error] == ["The demo server didn't wake up."]
+    assert page.sent == [] and not at.chat_input[0].disabled
 
 
 def test_a_lost_conversation_starts_over(page):

@@ -11,9 +11,18 @@ import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 
+from shopassist import chat_client
 from shopassist.agents import AgentError
 from shopassist.api import app, get_assistant
-from shopassist.chat_client import ChatClientError, ChatReply, fetch_conversation, make_client, stream_message
+from shopassist.chat_client import (
+    ChatClientError,
+    ChatReply,
+    api_awake,
+    fetch_conversation,
+    make_client,
+    stream_message,
+    wait_until_awake,
+)
 from shopassist.graph import ShopAssistant
 from tests.fakes import ScriptedModel, answer, tool_call
 
@@ -125,6 +134,45 @@ def test_api_not_running():
     client = httpx.Client(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(refuse))
     with pytest.raises(ChatClientError, match="Is the API running"):
         send(client, customer_id=1, message="hi")
+
+
+def host_answering(*replies) -> tuple[httpx.Client, list[str]]:
+    """A free host in front of the API: it gives these replies in turn, and repeats the last. Also the calls it got."""
+    calls = []
+
+    def handler(request):
+        reply = replies[min(len(calls), len(replies) - 1)]
+        calls.append(f"{request.method} {request.url.path}")
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(reply)
+
+    return httpx.Client(base_url="http://api", transport=httpx.MockTransport(handler)), calls
+
+
+def test_keeps_calling_until_the_api_is_awake(monkeypatch):
+    monkeypatch.setattr(chat_client, "RETRY_SECONDS", 0)
+    # As seen on Render: the first call is turned away, then it's starting, or a call is kept waiting.
+    client, calls = host_answering(502, 503, httpx.ReadTimeout("still starting"), 200)
+    wait_until_awake(client, give_up_after=60)
+    assert calls == ["GET /health"] * 4
+
+
+def test_gives_up_on_an_api_that_stays_asleep(monkeypatch):
+    monkeypatch.setattr(chat_client, "RETRY_SECONDS", 0.01)
+    client, calls = host_answering(502)
+    with pytest.raises(ChatClientError, match="didn't wake up"):
+        wait_until_awake(client, give_up_after=0.1)
+    assert len(calls) > 1
+
+
+def test_an_api_that_is_not_running_is_not_waited_for():
+    client, _ = host_answering(httpx.ConnectError("connection refused"))
+    assert api_awake(client)  # so the page sends the message, and shows test_api_not_running's error at once
+
+
+def test_the_real_api_counts_as_awake(api):
+    assert api.get("/health").status_code not in chat_client.ASLEEP
 
 
 def test_the_page_timeout_can_be_changed():

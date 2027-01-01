@@ -40,7 +40,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `docs/policies/*.md` – store policies (fictional); `policies.py` – one chunk per `##` section; `embed_policies.py` – syncs `policy_chunks` with the files
 - `src/shopassist/api.py` – FastAPI `/chat` and `/chat/stream` (server-sent events; the answer runs in its own thread, so it is saved even if the client leaves); conversations saved by the graph's checkpointer, owner checked per message (dev header `X-Customer-Id`); `/conversations/{id}` for the page; `/approvals` for staff
 - `src/shopassist/serve.py` – starts the API on a host: migrations, then uvicorn on `PORT`
-- `render.yaml` – the two free Render services; `.github/workflows/check.yml` – `scripts/check.py` on every push (Render deploys `main` only if it passes)
+- `render.yaml` – the API on Render's free plan; `.github/workflows/check.yml` – `scripts/check.py` on every push (Render deploys `main` only if it passes)
+- `fly.toml` – the chat page on Fly.io, always on (the API stays on Render); deployed by hand with `fly deploy --ha=false`
 - `src/shopassist/ui.py` – Streamlit chat page; only calls the API via `chat_client.py` (no agent/DB imports in the UI); customer and conversation id are in the URL, so a refresh restores the chat
 - `src/shopassist/eval_cases.py` – the eval conversations and their own customers/orders; `evals.py` – runs them against the real model and prints the pass rate
 - `alembic/` – migrations; `tests/` – pytest

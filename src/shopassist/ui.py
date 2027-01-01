@@ -13,15 +13,18 @@ import logging
 from collections.abc import Iterator
 from itertools import chain
 
+import httpx
 import streamlit as st
 
 from shopassist.chat_client import (
     ChatClientError,
     ChatReply,
     Conversation,
+    api_awake,
     fetch_conversation,
     make_client,
     stream_message,
+    wait_until_awake,
     wake_api,
 )
 from shopassist.config import get_settings
@@ -41,6 +44,13 @@ def start_new_conversation() -> None:
     st.session_state.conversation_id = None
     st.session_state.status = "ready"  # or "waiting_for_approval" (a refund) or "answering", as in the API
     st.query_params.pop("conversation", None)
+
+
+def wait_for_api(client: httpx.Client) -> None:
+    """Online, the API sleeps when nobody uses it. Say so while it starts, instead of showing an error."""
+    if not api_awake(client):
+        with st.spinner("Waking up the demo server. This takes about a minute..."):
+            wait_until_awake(client, get_settings().page_timeout_seconds)
 
 
 def show_saved(saved: Conversation) -> None:
@@ -91,6 +101,7 @@ def open_page(customer_id: int) -> None:
     s = get_settings()
     try:
         with make_client(s.api_url, s.page_timeout_seconds) as client:
+            wait_for_api(client)
             saved = fetch_conversation(client, customer_id, conversation_id)
     except ChatClientError as e:
         log.warning("Couldn't load conversation %s: %s", conversation_id, e)
@@ -214,6 +225,7 @@ if prompt := st.chat_input(
             # next message would fail. The cost is tiny next to the seconds the model takes.
             s = get_settings()
             with make_client(s.api_url, s.page_timeout_seconds) as client, answer.container():
+                wait_for_api(client)
                 text = answer_text(stream_message(client, int(customer_id), prompt, st.session_state.conversation_id))
                 with st.spinner("Thinking..."):
                     first = next(text, "")  # nothing to show until the model starts writing the answer

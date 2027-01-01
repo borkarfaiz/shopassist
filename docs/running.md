@@ -88,14 +88,15 @@ Postgres, so a restart doesn't reset it.
 
 ## Deploying it for free
 
-Two free web services on Render (the API and the chat page, `render.yaml`) and a free Postgres on Neon.
+The API on Render (`render.yaml`), the chat page on Fly.io (`fly.toml`) and Postgres on Neon.
 
 | Step | What to do |
 |---|---|
 | 1. Database | On Neon, create a project with Postgres 16 or newer (the tests pass on 16 and 18) in **Singapore** (the region in `render.yaml`). Under **Connect**, turn **Connection pooling off** and copy the address |
 | 2. Fill it | Put `DATABASE_URL=<that address>` in a file named `.env.hosted` (git ignores it), then run the commands below |
-| 3. Services | On Render: **New > Blueprint**, pick this repository, and paste the database address and your Gemini key |
+| 3. API | On Render: **New > Blueprint**, pick this repository, and paste the database address and your Gemini key |
 | 4. Staff key | Render generates `STAFF_KEY`. Read it under the API's **Environment** |
+| 5. Chat page | On Fly.io: see [below](#the-chat-page-on-flyio) |
 
 ```powershell
 uv run --env-file .env.hosted alembic upgrade head
@@ -108,6 +109,32 @@ uv run --env-file .env.hosted python -m shopassist.embed_policies
   visitors.
 - GitHub Actions runs `scripts/check.py` on every push. Render deploys `main` only if it passes.
 - The API brings the tables up to date when it starts (`serve.py`): the free plan has no separate step for it.
-- Free services sleep after 15 minutes without visitors. With Render's limits simulated in Docker (0.1 CPU), the page took
-  about half a minute to wake and the API a bit over a minute. Opening the page already wakes the API.
+- The free API sleeps after 15 minutes without visitors. Measured online, it took 40 to 50 seconds to wake.
+- Render sometimes answers the first calls to a sleeping service with a 502 error instead of waking it. The page handles
+  that for the API: it calls `/health` until the API answers, and shows "Waking up the demo server" meanwhile. Nothing
+  could do that for the page itself, so the page runs on Fly.io, where it doesn't sleep.
 - A pooled database address is refused: the lock per conversation needs one connection that stays the same.
+
+### The chat page on Fly.io
+
+`fly.toml` runs only the chat page, always on, so the first click always opens it. It needs no secrets: the page only calls
+the API, which stays on Render.
+
+| Step | What to do |
+|---|---|
+| 1. Account | Sign up at fly.io and add a card. Without one, Fly.io stops the page after 5 minutes |
+| 2. Tool | Install `flyctl`: `powershell -Command "iwr https://fly.io/install.ps1 -useb \| iex"`, then open a new terminal |
+| 3. Settings | In `fly.toml`, set `app` (the name must be free) and `API_URL` (your API's address on Render) |
+| 4. Deploy | Run the commands below. The page is then at `https://<app>.fly.dev` |
+
+```powershell
+fly auth login
+fly config validate --strict
+fly apps create shopassist-demo
+fly deploy --ha=false
+```
+
+- `--ha=false` matters: without it, Fly.io starts two machines and charges for both.
+- **Cost:** the free plan includes $5 of usage a month. One 512 MB machine in Singapore should use about $4.70 of it
+  (calculated from the price list). Above $5, Fly.io charges for the whole month, so don't run the API there too.
+- A push to `main` doesn't update this page. Run `fly deploy --ha=false` again after changing it.

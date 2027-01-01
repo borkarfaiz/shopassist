@@ -16,6 +16,11 @@ import httpx
 
 log = logging.getLogger(__name__)
 
+# What a free host answers in the API's place while the API sleeps or starts. Our own /health never answers these.
+ASLEEP = {502, 503, 504}
+RETRY_SECONDS = 3  # the host may turn away the first calls, so keep calling
+LONGEST_CALL_SECONDS = 30  # it may also keep a call waiting until the API is up: don't rely on one call
+
 
 class ChatClientError(Exception):
     """Something the page should show to the user instead of a reply."""
@@ -49,16 +54,40 @@ def make_client(api_url: str, timeout: float) -> httpx.Client:
     return httpx.Client(base_url=api_url, timeout=timeout)
 
 
-def wake_api(api_url: str, timeout: float) -> None:
-    """Call the API in the background, without waiting. A free host stops it when nobody uses it, and starting takes
-    a minute or more: this way it starts when the page opens, not when the visitor sends the first message."""
+def api_awake(client: httpx.Client, timeout: float = 3) -> bool:
+    """Ask the API once. Not being reachable at all counts as awake: waiting won't help, and the next call says so."""
+    try:
+        return client.get("/health", timeout=timeout).status_code not in ASLEEP
+    except httpx.TimeoutException:
+        return False
+    except httpx.TransportError:
+        return True
+
+
+def wait_until_awake(client: httpx.Client, give_up_after: float) -> None:
+    """Call the API until it's up. A free host stops it when nobody uses it, and starting takes about a minute.
+
+    It calls /health and not the chat itself: sending a message twice could also answer it twice.
+    """
+    begin = time.monotonic()
+    while (left := give_up_after - (time.monotonic() - begin)) > 0:
+        if api_awake(client, timeout=min(left, LONGEST_CALL_SECONDS)):
+            log.info("The API is awake after %.0fs", time.monotonic() - begin)
+            return
+        time.sleep(RETRY_SECONDS)
+    log.warning("The API didn't wake up within %.0fs", give_up_after)
+    raise ChatClientError("The demo server didn't wake up. Wait a minute and try again.")
+
+
+def wake_api(api_url: str, give_up_after: float) -> None:
+    """Wake the API in the background: it starts when the page opens, not when the visitor sends the first message."""
 
     def call() -> None:
         try:
-            with make_client(api_url, timeout) as client:
-                client.get("/health")
-        except httpx.HTTPError as e:
-            log.info("The API isn't up yet: %s", type(e).__name__)
+            with make_client(api_url, LONGEST_CALL_SECONDS) as client:
+                wait_until_awake(client, give_up_after)
+        except ChatClientError:
+            pass  # already logged, and the page tries again when there is a message to send
 
     threading.Thread(target=call, name="wake-api", daemon=True).start()
 
