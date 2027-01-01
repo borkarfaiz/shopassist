@@ -5,10 +5,10 @@
 A multi-agent support assistant for an online store. It finds products by meaning, tracks orders, answers from the store's
 policies, and asks a person before any refund.
 
-**[Try the live demo](https://shopassist-qjc7.onrender.com)** · 2-minute video below
+**[Try the live demo](https://shopassist-demo.fly.dev)** · 2-minute video below
 
-The demo runs on free servers that sleep when nobody uses them, so the first answer can take a minute or two. The store, its
-customers and its policies are fictional, and no real payments are made.
+The page opens at once, but the API behind it runs on a free server that sleeps when nobody uses it, so the first answer can
+take about a minute. The store, its customers and its policies are fictional, and no real payments are made.
 
 https://github.com/user-attachments/assets/18367fe6-5e9b-4cf2-9db7-6c15e6f06f79
 
@@ -73,7 +73,7 @@ One customer message goes through these steps:
   need no API key and give the same result every time.
 - **10 eval conversations** run against the real model and check behaviour: which agent answered, which tools it called, and
   what it must never say. They include a customer who claims to be the manager and demands a refund.
-- The live site is deployed only after those tests pass.
+- The live API is deployed only after those tests pass.
 
 ## Known limits
 
