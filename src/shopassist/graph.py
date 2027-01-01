@@ -46,6 +46,7 @@ from shopassist.agents.base import (
     AgentConfigError,
     AgentError,
     AgentResult,
+    ModelLimitReached,
     ToolCall,
     Usage,
     require_key,
@@ -154,13 +155,20 @@ def build_chat_model() -> BaseChatModel:
     )
 
 
+# Shown to visitors when the provider's quota is used up, for this minute or for the day: we can't tell which.
+LIMIT_REACHED = (
+    "We've reached our limit for now, and we're working on improving it. "
+    "Thank you for visiting! Please try again a little later."
+)
+
+
 def _as_agent_error(e: Exception) -> AgentError:
     """Provider errors become the same two errors the rest of the app already handles."""
     name = type(e).__name__
     if "Authentication" in name or "PermissionDenied" in name:
         return AgentConfigError("The API key was rejected. Check your .env file.")
     if "RateLimit" in name:
-        return AgentError("Model rate limit reached. Wait a minute and try again.")
+        return ModelLimitReached(LIMIT_REACHED)
     if "Timeout" in name:
         return AgentError("The model took too long to answer. Try again.")
     return AgentError("The assistant is unavailable right now. Try again in a moment.")

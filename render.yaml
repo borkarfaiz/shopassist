@@ -16,6 +16,11 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      # Both for the email alerts (alerts.py). Render asks only when it first creates the service: add them in the dashboard.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ALERT_EMAIL
+        sync: false
       - key: STAFF_KEY         # Render makes a long random one; read it in the dashboard
         generateValue: true
       - key: LLM_PROVIDER
@@ -24,7 +29,8 @@ services:
         value: gemini-3.5-flash-lite
       - key: GEMINI_THINKING_LEVEL
         value: medium
+      # 0 = no limit of our own, only the one of Gemini's free plan. Set both before using a paid key: they cap the bill.
       - key: MESSAGE_LIMIT_PER_MINUTE
-        value: "4"
+        value: "0"
       - key: MESSAGE_LIMIT_PER_DAY
-        value: "200"
+        value: "0"

@@ -137,6 +137,14 @@ def test_model_timeout_gives_a_clear_message():
         assistant.chat(new_id(), customer_id=1, text="hi")
 
 
+def test_a_used_up_quota_gives_the_visitor_a_friendly_message():
+    from langchain_google_genai.chat_models import GoogleRateLimitError  # slow to load, so only here
+
+    assistant, _ = make(GoogleRateLimitError("429 RESOURCE_EXHAUSTED"))
+    with pytest.raises(AgentError, match="Thank you for visiting"):
+        assistant.chat(new_id(), 1, "hello")
+
+
 @pytest.mark.parametrize("provider", ["gemini", "anthropic"])
 def test_model_calls_have_a_time_limit(monkeypatch, provider):
     fake = Settings(llm_provider=provider, gemini_api_key="test", anthropic_api_key="test", model_timeout_seconds=12)

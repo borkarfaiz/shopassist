@@ -50,7 +50,7 @@ flowchart TB
 
 One customer message goes through these steps:
 
-1. The API checks the customer, the message limit, and that the conversation belongs to them.
+1. The API checks the customer, the message limit (if one is set), and that the conversation belongs to them.
 2. The supervisor reads the last few messages and picks one of three agents.
 3. That agent calls tools until it can answer, with a fixed maximum number of rounds.
 4. The answer is streamed to the page, and the conversation is saved in Postgres.
@@ -69,7 +69,7 @@ One customer message goes through these steps:
 
 ## Testing
 
-- **244 automated tests** run on every push against a real Postgres. A scripted model takes the place of the LLM, so they
+- **260 automated tests** run on every push against a real Postgres. A scripted model takes the place of the LLM, so they
   need no API key and give the same result every time.
 - **10 eval conversations** run against the real model and check behaviour: which agent answered, which tools it called, and
   what it must never say. They include a customer who claims to be the manager and demands a refund.
@@ -80,7 +80,7 @@ One customer message goes through these steps:
 - There is no login. Visitors pick one of five fictional customers, and the API accepts no others. Real customers would need
   a verified token.
 - Staff share one key, so the system can't say *who* approved a refund.
-- One message limit covers all visitors together, to protect the free model quota.
+- The demo uses a free model quota that all visitors share. When it's used up, the page asks them to come back later.
 
 ## Run it yourself
 

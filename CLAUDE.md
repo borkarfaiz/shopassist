@@ -29,7 +29,8 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - `src/shopassist/specialists.py` – the product, order and returns agents (prompt + allowed tools) and the supervisor's prompt
 - `src/shopassist/refunds.py` – refund rules in code (owner, delivered, 45 days, one request per order) and `decide_refund`
 - `src/shopassist/demo.py` – the demo customers (the only ones the API accepts; plain data, the UI imports it)
-- `src/shopassist/limits.py` – message limit for the whole API (`MESSAGE_LIMIT_PER_MINUTE` / `_PER_DAY`, counted in Postgres)
+- `src/shopassist/limits.py` – message limit for the whole API (`MESSAGE_LIMIT_PER_MINUTE` / `_PER_DAY`, counted in Postgres; 0 = off, as on the free Gemini key)
+- `src/shopassist/alerts.py` – emails the owner (Resend) after 5 refused messages, then 10, 20, 40...; off without `RESEND_API_KEY` and `ALERT_EMAIL`
 - `src/shopassist/locks.py` – one message at a time per conversation, across processes (Postgres advisory lock)
 - `src/shopassist/agents/base.py` – `BaseAgent`: the hand-written agent loop (day 1 reference); `SYSTEM_PROMPT`, `MAX_TURNS` and the error types live here
 - `src/shopassist/agents/anthropic_agent.py`, `gemini_agent.py` – translate to each provider's API; no loop logic here
@@ -53,7 +54,7 @@ Built in stages: hand-written agent loop for Claude and Gemini (day 1) → FastA
 - Tool results are JSON strings; failures return `is_error: true` with a message the model can act on. Never raise out of `execute_tool`.
 - Validate tool input with Pydantic before touching the DB.
 - Always append the model's full reply (not just text) to `history`.
-- Provider errors become `AgentError` / `AgentConfigError` where the model is called (`agents/` providers, `graph.py` `_call`); the API and CLI only see those two.
+- Provider errors become `AgentError` / `AgentConfigError` where the model is called (`agents/` providers, `graph.py` `_call`); the API and CLI only see those two (`ModelLimitReached` is an `AgentError` that also counts towards the alert).
 - Keep the agent loop bounded (`MAX_TURNS`).
 - Nothing with side effects before `interrupt()` in a node: resuming runs the node again from the top.
 - Save a refund decision (`decide_refund`) before continuing the conversation; the `refunds` table is the source of truth.

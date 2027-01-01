@@ -20,6 +20,8 @@ def use_test_database() -> None:
     os.environ["DATABASE_URL"] = url.render_as_string(hide_password=False)
     # No message limit unless a test sets one: the API tests send many messages within a minute.
     os.environ["MESSAGE_LIMIT_PER_MINUTE"] = os.environ["MESSAGE_LIMIT_PER_DAY"] = "0"
+    # Never send a real email, even if .env has a key.
+    os.environ["RESEND_API_KEY"] = os.environ["ALERT_EMAIL"] = ""
     get_settings.cache_clear()
 
 

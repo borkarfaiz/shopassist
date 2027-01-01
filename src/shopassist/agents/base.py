@@ -59,6 +59,10 @@ class AgentError(Exception):
     """The model call failed. The message is safe to show; the user can simply try again."""
 
 
+class ModelLimitReached(AgentError):
+    """The provider refused the call because our quota is used up (for this minute or for the day)."""
+
+
 class AgentConfigError(AgentError):
     """The setup is wrong (e.g. a missing API key). Retrying won't help."""
 

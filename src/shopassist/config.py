@@ -23,9 +23,14 @@ class Settings(BaseSettings):
     page_timeout_seconds: float = 120
 
     # The most chat messages the API accepts, from everyone together. One message makes several model calls,
-    # and Gemini's free tier allows 15 calls a minute. 0 = no limit.
-    message_limit_per_minute: int = Field(default=4, ge=0)
-    message_limit_per_day: int = Field(default=200, ge=0)
+    # and Gemini's free tier allows 15 calls a minute. 0 = no limit. Set both before using a paid key:
+    # they are what caps the bill.
+    message_limit_per_minute: int = Field(default=0, ge=0)
+    message_limit_per_day: int = Field(default=0, ge=0)
+
+    # An email to the owner when visitors are refused because of a limit (alerts.py). Both unset = no emails.
+    resend_api_key: SecretStr | None = None
+    alert_email: str | None = None
 
     # Needed to approve or reject refunds (header X-Staff-Key). Unset = nobody can.
     staff_key: SecretStr | None = None

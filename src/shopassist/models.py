@@ -99,6 +99,18 @@ class MessageLog(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
 
 
+class RefusalCount(Base):
+    """How many messages were refused because of a limit, and when to email the owner next (alerts.py)."""
+
+    __tablename__ = "refusal_counts"
+
+    reason: Mapped[str] = mapped_column(String(20), primary_key=True)  # model | own: whose limit it was
+    refused: Mapped[int]
+    alert_at: Mapped[int]  # the next email is sent when `refused` gets here
+    since: Mapped[datetime]
+    last_at: Mapped[datetime]
+
+
 class ProductEmbedding(Base):
     """A product's meaning as a vector, for search by meaning.
 

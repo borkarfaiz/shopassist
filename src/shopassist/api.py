@@ -20,7 +20,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from shopassist.agents import AgentConfigError, AgentError, AgentResult
+from shopassist.agents import AgentConfigError, AgentError, AgentResult, ModelLimitReached
+from shopassist.alerts import count_refusal
 from shopassist.config import get_settings
 from shopassist.demo import DEMO_CUSTOMERS
 from shopassist.graph import (
@@ -169,6 +170,7 @@ def _accept_message() -> None:
         count_message()
     except MessageLimitReached as e:
         log.warning("Refused a message: %s", e)
+        count_refusal("own")
         raise HTTPException(status_code=429, detail=str(e), headers={"Retry-After": str(e.retry_after)}) from None
 
 
@@ -181,6 +183,8 @@ def _http_error(e: Exception) -> HTTPException:
     if isinstance(e, AgentConfigError):
         log.error("Agent is misconfigured: %s", e)
         return HTTPException(status_code=500, detail="The assistant is not configured correctly")
+    if isinstance(e, ModelLimitReached):
+        count_refusal("model")
     if isinstance(e, AgentError):
         # The assistant already dropped the failed turn, so the client can simply retry.
         return HTTPException(status_code=503, detail=str(e))

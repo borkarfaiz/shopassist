@@ -80,11 +80,22 @@ The loop and tools are shared (`agents/base.py`). `AnthropicAgent` and `GeminiAg
 | Risk | What guards against it |
 |---|---|
 | A visitor acts as some other customer | Only the five fictional demo customers are accepted. Any visitor can be any of them |
-| Visitors use up the model's quota, or a paid key's money | `MESSAGE_LIMIT_PER_MINUTE` (4) and `MESSAGE_LIMIT_PER_DAY` (200); then `429` with `Retry-After`. 0 = no limit |
+| Visitors use up a paid key's money | `MESSAGE_LIMIT_PER_MINUTE` and `MESSAGE_LIMIT_PER_DAY`; then `429` with `Retry-After`. Both are 0 (off) while the key is free: set them before turning on billing |
+| Visitors use up the free quota | Nothing stops them. They see a message that the demo has reached its limit, and you get [an email](#email-alerts) |
 | The demo orders age out of the 45-day return window | Order dates count back from the day of seeding, and each new message moves them forward (`refresh_demo_dates`) |
 
-The message limit is one limit for everyone together, so one visitor can use it up for the others. It is counted in
+When it is on, the message limit is one limit for everyone together, so one visitor can use it up for the others. It is counted in
 Postgres, so a restart doesn't reset it.
+
+### Email alerts
+
+`alerts.py` emails you when messages are refused because a limit is reached (the model's or our own): after 5 refusals, then
+10, 20, 40 and so on. After a day without refusals it starts at 5 again. It is off until both settings are there.
+
+1. Sign up at [Resend](https://resend.com) (free: 100 emails a day) and make an API key that may only send.
+2. Set `RESEND_API_KEY` and `ALERT_EMAIL` on the host (on Render: the API's **Environment**). `ALERT_EMAIL` has to be the
+   address of your Resend account: without a domain of your own, Resend delivers to no other.
+3. To try it from your computer, put both in `.env` and run `uv run python -m shopassist.alerts`.
 
 ## Deploying it for free
 
